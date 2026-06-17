@@ -1,16 +1,16 @@
 export type Axis = 'row' | 'column';
 
-/** A control point on one of the ribbon's 4 cross-section rails, in working-canvas px coords. */
+/**
+ * A control point on one of the ribbon's 4 lanes, in working-canvas px
+ * coords. `s` here is the lane's own parametrization: 0 = on the original
+ * line, increasing outward along the stretch/warp direction.
+ */
 export interface EdgeNode {
   id: string;
-  /** fixed position 0..1 along the sampled line segment - never changes once created */
   s: number;
   x: number;
   y: number;
 }
-
-/** The 4 rails spanning the ribbon's cross-section, from the line (0) to the fully stretched edge (1). */
-export const RAIL_T = { rail0: 0, rail25: 0.25, rail75: 0.75, rail100: 1 } as const;
 
 export interface RibbonState {
   axis: Axis;
@@ -20,14 +20,18 @@ export interface RibbonState {
   boundStart: number;
   /** fraction 0..1 along the line itself - end of the sampled segment */
   boundEnd: number;
-  /** pinned to the sampled line; s=0/s=1 never move */
-  rail0: EdgeNode[];
-  /** quarter-way across the ribbon's width */
-  rail25: EdgeNode[];
-  /** three-quarter-way across the ribbon's width */
-  rail75: EdgeNode[];
-  /** the stretched/warped far edge; s=0/s=1 are the drag-to-stretch handles */
-  rail100: EdgeNode[];
+  /**
+   * 4 lanes, each fixed at a position along the sampled line segment
+   * (0%, 25%, 75%, 100% of the way from boundStart to boundEnd) and each
+   * tracing its own path outward from the line as it's stretched/warped.
+   * A "twist" cross-section (added by clicking the ribbon) inserts one
+   * node into all 4 at a shared `s`, so the new points start parallel to
+   * the original line and perpendicular to the ribbon's stretch direction.
+   */
+  laneA: EdgeNode[];
+  laneB: EdgeNode[];
+  laneC: EdgeNode[];
+  laneD: EdgeNode[];
 }
 
 export interface EditLogEntry {

@@ -6,10 +6,10 @@ function cloneState(state: RibbonState): RibbonState {
     linePos: state.linePos,
     boundStart: state.boundStart,
     boundEnd: state.boundEnd,
-    rail0: state.rail0.map((n) => ({ ...n })),
-    rail25: state.rail25.map((n) => ({ ...n })),
-    rail75: state.rail75.map((n) => ({ ...n })),
-    rail100: state.rail100.map((n) => ({ ...n })),
+    laneA: state.laneA.map((n) => ({ ...n })),
+    laneB: state.laneB.map((n) => ({ ...n })),
+    laneC: state.laneC.map((n) => ({ ...n })),
+    laneD: state.laneD.map((n) => ({ ...n })),
   };
 }
 

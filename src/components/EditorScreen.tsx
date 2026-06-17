@@ -45,7 +45,7 @@ export function EditorScreen() {
               </button>
             </div>
             <p className="editor-hint">
-              Drag the yellow dots to choose where the stretch starts and ends along the line
+              Drag the yellow dots to set the line's bounds, drag the pink dot to set the stretch
             </p>
             <button className="primary-btn" onClick={() => setPhase('shape')}>
               Next: Stretch &amp; Warp
