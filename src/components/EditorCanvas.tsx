@@ -1,13 +1,20 @@
 import { useEffect, useRef } from 'react';
-import { nearPointAtS, renderFrame } from '../engine/ribbon';
-import { evalSplineAtS } from '../engine/spline';
-import type { RibbonState } from '../engine/types';
-import { usePixelStretchStore } from '../state/store';
+import { evalEdgeAtS, renderFrame } from '../engine/ribbon';
+import type { EdgeNode, RibbonState } from '../engine/types';
+import { usePixelStretchStore, type RailKey } from '../state/store';
 
 export type EditPhase = 'line' | 'shape';
 
 interface Props {
   phase: EditPhase;
+}
+
+interface Handle {
+  rail: RailKey;
+  id: string;
+  x: number;
+  y: number;
+  draggable: boolean;
 }
 
 function clientToCanvasCoords(
@@ -27,6 +34,38 @@ function clientToCanvasCoords(
   return { x, y };
 }
 
+function getHandles(ribbon: RibbonState): Handle[] {
+  const handles: Handle[] = [];
+  const pinned = (n: EdgeNode) => n.s === 0 || n.s === 1;
+
+  for (const n of ribbon.rail0) {
+    handles.push({ rail: 'rail0', id: n.id, x: n.x, y: n.y, draggable: !pinned(n) });
+  }
+  for (const n of ribbon.rail100) {
+    handles.push({ rail: 'rail100', id: n.id, x: n.x, y: n.y, draggable: true });
+  }
+  for (const n of ribbon.rail25) {
+    if (!pinned(n)) handles.push({ rail: 'rail25', id: n.id, x: n.x, y: n.y, draggable: true });
+  }
+  for (const n of ribbon.rail75) {
+    if (!pinned(n)) handles.push({ rail: 'rail75', id: n.id, x: n.x, y: n.y, draggable: true });
+  }
+  return handles;
+}
+
+function drawCurve(ctx: CanvasRenderingContext2D, nodes: EdgeNode[], style: string, width: number) {
+  ctx.strokeStyle = style;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  for (let i = 0; i <= 60; i++) {
+    const s = i / 60;
+    const p = evalEdgeAtS(nodes, s);
+    if (i === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  }
+  ctx.stroke();
+}
+
 function drawOverlay(
   ctx: CanvasRenderingContext2D,
   ribbon: RibbonState,
@@ -37,7 +76,6 @@ function drawOverlay(
 ) {
   ctx.save();
   if (phase === 'line') {
-    // full guide line, dim
     ctx.strokeStyle = 'rgba(255,255,255,0.35)';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([8, 8]);
@@ -54,10 +92,8 @@ function drawOverlay(
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // highlighted selected segment
-    const dest = { width, height };
-    const startPt = nearPointAtS(ribbon, dest, 0);
-    const endPt = nearPointAtS(ribbon, dest, 1);
+    const startPt = evalEdgeAtS(ribbon.rail0, 0);
+    const endPt = evalEdgeAtS(ribbon.rail0, 1);
     ctx.strokeStyle = '#ffd23b';
     ctx.lineWidth = 4;
     ctx.beginPath();
@@ -78,40 +114,26 @@ function drawOverlay(
       ctx.stroke();
     }
   } else {
-    const dest = { width, height };
-    // near edge (fixed reference)
-    const near0 = nearPointAtS(ribbon, dest, 0);
-    const near1 = nearPointAtS(ribbon, dest, 1);
-    ctx.strokeStyle = 'rgba(255,255,255,0.4)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(near0.x, near0.y);
-    ctx.lineTo(near1.x, near1.y);
-    ctx.stroke();
+    drawCurve(ctx, ribbon.rail0, 'rgba(255,255,255,0.4)', 2);
+    drawCurve(ctx, ribbon.rail25, 'rgba(255,255,255,0.2)', 1);
+    drawCurve(ctx, ribbon.rail75, 'rgba(255,255,255,0.2)', 1);
+    drawCurve(ctx, ribbon.rail100, 'rgba(255,255,255,0.7)', 1.5);
 
-    // far edge curve
-    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    for (let i = 0; i <= 60; i++) {
-      const s = i / 60;
-      const p = evalSplineAtS(ribbon.farNodes, s);
-      if (i === 0) ctx.moveTo(p.x, p.y);
-      else ctx.lineTo(p.x, p.y);
-    }
-    ctx.stroke();
-
-    // far node handles
-    ribbon.farNodes.forEach((n) => {
-      const isDragging = n.id === draggingId;
+    for (const h of getHandles(ribbon)) {
+      const isDragging = h.id === draggingId;
       ctx.beginPath();
-      ctx.arc(n.x, n.y, isDragging ? 14 : 11, 0, Math.PI * 2);
-      ctx.fillStyle = isDragging ? '#ffd23b' : '#ff3b6b';
+      const r = !h.draggable ? 6 : isDragging ? 14 : 11;
+      ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = !h.draggable
+        ? 'rgba(255,255,255,0.6)'
+        : isDragging
+          ? '#ffd23b'
+          : '#ff3b6b';
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = 'rgba(0,0,0,0.4)';
       ctx.stroke();
-    });
+    }
   }
   ctx.restore();
 }
@@ -119,6 +141,7 @@ function drawOverlay(
 export function EditorCanvas({ phase }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const draggingRef = useRef<string | null>(null);
+  const draggingRailRef = useRef<RailKey | null>(null);
 
   const image = usePixelStretchStore((s) => s.image);
   const canvasWidth = usePixelStretchStore((s) => s.canvasWidth);
@@ -126,7 +149,8 @@ export function EditorCanvas({ phase }: Props) {
   const ribbon = usePixelStretchStore((s) => s.ribbon);
   const setLinePos = usePixelStretchStore((s) => s.setLinePos);
   const setBounds = usePixelStretchStore((s) => s.setBounds);
-  const updateFarNodePosition = usePixelStretchStore((s) => s.updateFarNodePosition);
+  const updateNodePosition = usePixelStretchStore((s) => s.updateNodePosition);
+  const addCrossSectionAt = usePixelStretchStore((s) => s.addCrossSectionAt);
   const commitInteraction = usePixelStretchStore((s) => s.commitInteraction);
 
   useEffect(() => {
@@ -139,27 +163,23 @@ export function EditorCanvas({ phase }: Props) {
   }, [image, ribbon, canvasWidth, canvasHeight, phase]);
 
   function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | null {
-    const dest = { width: canvasWidth, height: canvasHeight };
     const radius = Math.max(20, Math.min(canvasWidth, canvasHeight) * 0.04);
-    const startPt = nearPointAtS(ribbon, dest, 0);
-    const endPt = nearPointAtS(ribbon, dest, 1);
+    const startPt = evalEdgeAtS(ribbon.rail0, 0);
+    const endPt = evalEdgeAtS(ribbon.rail0, 1);
     if (Math.hypot(startPt.x - x, startPt.y - y) <= radius) return 'bound-start';
     if (Math.hypot(endPt.x - x, endPt.y - y) <= radius) return 'bound-end';
     return null;
   }
 
-  function findNearestFarNode(x: number, y: number): string | null {
+  function findNearestHandle(x: number, y: number): { rail: RailKey; id: string } | null {
     const radius = Math.max(20, Math.min(canvasWidth, canvasHeight) * 0.045);
-    let bestId: string | null = null;
-    let bestDist = Infinity;
-    for (const n of ribbon.farNodes) {
-      const dist = Math.hypot(n.x - x, n.y - y);
-      if (dist <= radius && dist < bestDist) {
-        bestDist = dist;
-        bestId = n.id;
-      }
+    let best: { rail: RailKey; id: string; dist: number } | null = null;
+    for (const h of getHandles(ribbon)) {
+      if (!h.draggable) continue;
+      const dist = Math.hypot(h.x - x, h.y - y);
+      if (dist <= radius && (!best || dist < best.dist)) best = { rail: h.rail, id: h.id, dist };
     }
-    return bestId;
+    return best;
   }
 
   function moveBoundHandle(handle: 'bound-start' | 'bound-end', x: number, y: number) {
@@ -186,9 +206,14 @@ export function EditorCanvas({ phase }: Props) {
         setLinePos(Math.min(1, Math.max(0, pos)));
       }
     } else {
-      const id = findNearestFarNode(x, y);
-      draggingRef.current = id;
-      if (id) updateFarNodePosition(id, x, y);
+      const hit = findNearestHandle(x, y);
+      if (hit) {
+        draggingRef.current = hit.id;
+        draggingRailRef.current = hit.rail;
+        updateNodePosition(hit.rail, hit.id, x, y);
+      } else {
+        addCrossSectionAt(x, y);
+      }
     }
   }
 
@@ -204,14 +229,15 @@ export function EditorCanvas({ phase }: Props) {
         const pos = ribbon.axis === 'row' ? y / canvasHeight : x / canvasWidth;
         setLinePos(Math.min(1, Math.max(0, pos)));
       }
-    } else {
-      updateFarNodePosition(draggingRef.current, x, y);
+    } else if (draggingRailRef.current) {
+      updateNodePosition(draggingRailRef.current, draggingRef.current, x, y);
     }
   }
 
   function handlePointerUp() {
     if (draggingRef.current) commitInteraction();
     draggingRef.current = null;
+    draggingRailRef.current = null;
   }
 
   return (

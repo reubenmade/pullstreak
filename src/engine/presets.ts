@@ -1,12 +1,14 @@
 import { nanoid } from 'nanoid';
-import type { Axis, FarNode, PresetName } from './types';
+import type { Axis, EdgeNode, PresetName } from './types';
 
 /**
- * Builds far-edge control points in a local frame: "along" = direction along
- * the sampled line segment, "perp" = perpendicular distance from the line
- * (the stretch/warp direction). Works regardless of where the line sits.
+ * Builds rail100 (the far/outer edge) control points in a local frame:
+ * "along" = direction along the sampled line segment, "perp" = perpendicular
+ * distance from the line (the stretch/warp direction). rail0 stays the
+ * default straight line; rail25/rail75 get derived from the two by the
+ * caller. Works regardless of where the line sits.
  */
-export function buildPresetFarNodes(
+export function buildPresetRail100(
   name: PresetName,
   axis: Axis,
   linePos: number,
@@ -14,7 +16,7 @@ export function buildPresetFarNodes(
   boundEnd: number,
   width: number,
   height: number,
-): FarNode[] {
+): EdgeNode[] {
   const scale = Math.min(width, height);
   const lineCoord = linePos * (axis === 'row' ? height : width);
   const segStart = (axis === 'row' ? boundStart * width : boundStart * height);
@@ -25,7 +27,7 @@ export function buildPresetFarNodes(
     return axis === 'row' ? { x: along, y: lineCoord + perp } : { x: lineCoord + perp, y: along };
   };
 
-  const node = (s: number, perp: number): FarNode => ({ id: nanoid(6), s, ...pt(s, perp) });
+  const node = (s: number, perp: number): EdgeNode => ({ id: nanoid(6), s, ...pt(s, perp) });
 
   switch (name) {
     case 'snap':

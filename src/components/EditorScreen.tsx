@@ -8,8 +8,7 @@ export function EditorScreen() {
 
   const ribbon = usePixelStretchStore((s) => s.ribbon);
   const setAxis = usePixelStretchStore((s) => s.setAxis);
-  const addFarNode = usePixelStretchStore((s) => s.addFarNode);
-  const removeLastFarNode = usePixelStretchStore((s) => s.removeLastFarNode);
+  const removeLastCrossSection = usePixelStretchStore((s) => s.removeLastCrossSection);
   const applyPreset = usePixelStretchStore((s) => s.applyPreset);
   const goToExport = usePixelStretchStore((s) => s.goToExport);
   const startOver = usePixelStretchStore((s) => s.startOver);
@@ -63,15 +62,12 @@ export function EditorScreen() {
             </div>
 
             <div className="node-row">
-              <button className="secondary-btn" onClick={removeLastFarNode}>
+              <button className="secondary-btn" onClick={removeLastCrossSection}>
                 Undo Point
-              </button>
-              <button className="secondary-btn" onClick={addFarNode}>
-                + Add Point
               </button>
             </div>
 
-            <p className="editor-hint">Drag the pink dots to bend the warp</p>
+            <p className="editor-hint">Tap the ribbon to add a twist point, drag the dots to bend it</p>
             <button className="primary-btn" onClick={goToExport}>
               Done — Export
             </button>
