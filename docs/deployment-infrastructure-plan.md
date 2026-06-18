@@ -2,6 +2,8 @@
 
 Last updated: 2026-06-18
 
+> **Status:** Phase 1 implemented. Supabase, Stripe (test mode), PostHog, and Cloudflare Pages are live, with CI/CD deploying every push to `main` via GitHub Actions — see `CLAUDE.md` for the deploy flow and the actual entitlement model used (anonymous payment-first, not the auth-based one originally sketched below). Treat this doc as the original design rationale; `CLAUDE.md` reflects current reality.
+
 ## Goal
 
 Ship a viral, mobile-first pixel-stretch editor that can survive very large traffic spikes cheaply.
