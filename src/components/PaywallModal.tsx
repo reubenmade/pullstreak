@@ -29,6 +29,7 @@ export function PaywallModal() {
       setError(invokeError?.message ?? 'Could not start checkout');
       return;
     }
+    usePixelStretchStore.getState().prepareCheckoutSnapshot();
     window.location.href = data.url;
   }
 

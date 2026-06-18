@@ -90,6 +90,32 @@ interface PixelStretchState {
   startOver: () => void;
   dismissPaywall: () => void;
   getCompressedLog: () => EditLogEntry[];
+  prepareCheckoutSnapshot: () => void;
+  restoreCheckoutSnapshot: () => Promise<boolean>;
+}
+
+// Checkout is a full top-level redirect to Stripe and back, which wipes all
+// in-memory state - there's no bfcache to rely on since Stripe's own
+// "back"/cancel control does a real navigation to our cancel_url, not a
+// history pop. Snapshotting just enough to rebuild the edit session lets a
+// canceled (or completed) checkout land back where the user left off instead
+// of dumping them on a blank upload screen. The subject cutout result itself
+// isn't snapshotted (would roughly double the payload for a same-resolution
+// RGBA PNG) - it's cheap enough to silently recompute on restore.
+const CHECKOUT_SNAPSHOT_KEY = 'pixelstretch.checkoutSnapshot';
+
+interface CheckoutSnapshot {
+  step: Step;
+  imageDataUrl: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  ribbon: RibbonState;
+  secondaryRibbon: RibbonState | null;
+  ribbonOpacity: number;
+  ribbonLayerMode: RibbonLayerMode;
+  userAdjustedBounds: boolean;
+  suggestion: Suggestion;
+  subjectStatus: 'idle' | 'processing' | 'ready' | 'error';
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -630,6 +656,92 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
 
   getCompressedLog() {
     return compressForReplay(get().recorder.getEntries());
+  },
+
+  prepareCheckoutSnapshot() {
+    const {
+      step,
+      image,
+      canvasWidth,
+      canvasHeight,
+      ribbon,
+      secondaryRibbon,
+      ribbonOpacity,
+      ribbonLayerMode,
+      userAdjustedBounds,
+      suggestion,
+      subjectStatus,
+    } = get();
+    if (!image || !canvasWidth || !canvasHeight) return;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvasWidth;
+      canvas.height = canvasHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(image, 0, 0, canvasWidth, canvasHeight);
+      const snapshot: CheckoutSnapshot = {
+        step,
+        imageDataUrl: canvas.toDataURL('image/jpeg', 0.85),
+        canvasWidth,
+        canvasHeight,
+        ribbon,
+        secondaryRibbon,
+        ribbonOpacity,
+        ribbonLayerMode,
+        userAdjustedBounds,
+        suggestion,
+        subjectStatus,
+      };
+      sessionStorage.setItem(CHECKOUT_SNAPSHOT_KEY, JSON.stringify(snapshot));
+    } catch (error) {
+      console.warn('Could not snapshot session before checkout', error);
+    }
+  },
+
+  async restoreCheckoutSnapshot() {
+    const raw = sessionStorage.getItem(CHECKOUT_SNAPSHOT_KEY);
+    if (!raw) return false;
+    sessionStorage.removeItem(CHECKOUT_SNAPSHOT_KEY);
+    try {
+      const snapshot: CheckoutSnapshot = JSON.parse(raw);
+      const image = await loadImageElement(snapshot.imageDataUrl);
+
+      subjectJobId += 1;
+      clearScheduledSubjectCutout();
+      const recorder = new EditLogRecorder();
+      recorder.start(snapshot.ribbon, snapshot.secondaryRibbon);
+
+      const stillDetecting = snapshot.subjectStatus === 'processing' || snapshot.subjectStatus === 'ready';
+      set({
+        step: snapshot.step,
+        image,
+        subjectImage: null,
+        subjectStatus: stillDetecting ? 'processing' : snapshot.subjectStatus,
+        subjectProgress: null,
+        subjectMessage: stillDetecting ? 'finding subject' : '',
+        canvasWidth: snapshot.canvasWidth,
+        canvasHeight: snapshot.canvasHeight,
+        ribbon: snapshot.ribbon,
+        secondaryRibbon: snapshot.secondaryRibbon,
+        ribbonOpacity: snapshot.ribbonOpacity,
+        ribbonLayerMode: snapshot.ribbonLayerMode,
+        userAdjustedBounds: snapshot.userAdjustedBounds,
+        suggestion: snapshot.suggestion,
+        recorder,
+      });
+
+      if (stillDetecting) {
+        subjectStartTimer = window.setTimeout(() => {
+          subjectStartTimer = null;
+          void get().regenerateSubjectCutout();
+        }, 300);
+      }
+      return true;
+    } catch (error) {
+      console.warn('Could not restore session after checkout', error);
+      return false;
+    }
   },
 }));
 

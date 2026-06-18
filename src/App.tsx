@@ -14,6 +14,7 @@ function App() {
   const showPaywall = usePixelStretchStore((s) => s.showPaywall);
   const markPaid = usePixelStretchStore((s) => s.markPaid);
   const dismissPaywall = usePixelStretchStore((s) => s.dismissPaywall);
+  const restoreCheckoutSnapshot = usePixelStretchStore((s) => s.restoreCheckoutSnapshot);
 
   useEffect(() => {
     initAnalytics();
@@ -26,20 +27,26 @@ function App() {
     if (checkoutResult) {
       window.history.replaceState(null, '', window.location.pathname);
     }
-    if (checkoutResult === 'success' && sessionId && supabase) {
-      supabase.functions
-        .invoke<{ ok: boolean; email?: string | null }>('confirm-checkout-session', {
-          body: { sessionId },
-        })
-        .then(({ data }) => {
-          if (data?.ok) {
-            markPaid();
-            if (data.email) setSavedEmail(data.email);
-            track('purchase_completed', {});
-            dismissPaywall();
-          }
-        });
-    }
+
+    // Stripe's own back/cancel control is a real navigation to cancel_url,
+    // not browser history, so it lands here too with no checkout param -
+    // always try to restore, not just on the success path.
+    void restoreCheckoutSnapshot().then(() => {
+      if (checkoutResult === 'success' && sessionId && supabase) {
+        supabase.functions
+          .invoke<{ ok: boolean; email?: string | null }>('confirm-checkout-session', {
+            body: { sessionId },
+          })
+          .then(({ data }) => {
+            if (data?.ok) {
+              markPaid();
+              if (data.email) setSavedEmail(data.email);
+              track('purchase_completed', {});
+              dismissPaywall();
+            }
+          });
+      }
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
