@@ -24,3 +24,11 @@ export function corsHeadersFor(req: Request): Record<string, string> {
     'Vary': 'Origin',
   };
 }
+
+// Same allowlist used for CORS, reused to validate a request's Origin before
+// trusting it for a redirect target (Stripe success/cancel URLs) - keeps the
+// checkout round-trip on whichever live domain the user actually started
+// from instead of a hardcoded one, without opening an arbitrary redirect.
+export function isAllowedOrigin(origin: string | null): boolean {
+  return origin != null && allowedOrigins().includes(origin);
+}

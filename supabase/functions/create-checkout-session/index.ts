@@ -3,7 +3,7 @@
 // client-generated device id plus the email Stripe Checkout always
 // collects. Stripe secret key never touches the client.
 import Stripe from 'npm:stripe@^17';
-import { corsHeadersFor } from '../_shared/cors.ts';
+import { corsHeadersFor, isAllowedOrigin } from '../_shared/cors.ts';
 
 const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY')!, {
   apiVersion: '2025-09-30.clover',
@@ -12,8 +12,8 @@ const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY')!, {
 const PRICE_ID = Deno.env.get('STRIPE_PRICE_ID')!;
 const CONTROL_PRICE_ID = Deno.env.get('STRIPE_PRICE_ID_2_USD') ?? PRICE_ID;
 const TEST_PRICE_ID = Deno.env.get('STRIPE_PRICE_ID_3_USD')!;
-const SUCCESS_URL = Deno.env.get('CHECKOUT_SUCCESS_URL')!;
-const CANCEL_URL = Deno.env.get('CHECKOUT_CANCEL_URL')!;
+const FALLBACK_SUCCESS_URL = Deno.env.get('CHECKOUT_SUCCESS_URL')!;
+const FALLBACK_CANCEL_URL = Deno.env.get('CHECKOUT_CANCEL_URL')!;
 
 function withQueryParam(rawUrl: string, key: string, value: string) {
   const url = new URL(rawUrl);
@@ -38,9 +38,17 @@ Deno.serve(async (req) => {
     const variant = experimentVariant === 'test' ? 'test' : 'control';
     const priceId = variant === 'test' ? TEST_PRICE_ID : CONTROL_PRICE_ID;
     const priceAmountUsd = variant === 'test' ? 3 : 2;
-    const successUrl = withQueryParam(SUCCESS_URL, 'checkout', 'success');
+
+    // Redirect back to whichever origin the request actually came from, not
+    // a hardcoded one - otherwise a checkout started from a different live
+    // domain than the configured success/cancel URL comes back to a
+    // different origin's sessionStorage/localStorage, losing the in-progress
+    // edit session and paid state.
+    const requestOrigin = req.headers.get('Origin');
+    const baseUrl = isAllowedOrigin(requestOrigin) ? `${requestOrigin}/` : null;
+    const successUrl = withQueryParam(baseUrl ?? FALLBACK_SUCCESS_URL, 'checkout', 'success');
     successUrl.searchParams.set('session_id', '{CHECKOUT_SESSION_ID}');
-    const cancelUrl = withQueryParam(CANCEL_URL, 'checkout', 'cancel');
+    const cancelUrl = withQueryParam(baseUrl ?? FALLBACK_CANCEL_URL, 'checkout', 'cancel');
 
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
