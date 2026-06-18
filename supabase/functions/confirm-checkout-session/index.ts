@@ -26,7 +26,11 @@ Deno.serve(async (req) => {
 
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     const ok = session.payment_status === 'paid';
-    return new Response(JSON.stringify({ ok, email: ok ? session.customer_details?.email : null }), {
+    return new Response(JSON.stringify({
+      ok,
+      email: ok ? session.customer_details?.email : null,
+      experimentVariant: ok ? session.metadata?.experiment_variant ?? null : null,
+    }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
   } catch (error) {

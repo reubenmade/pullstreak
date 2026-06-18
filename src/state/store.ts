@@ -6,12 +6,15 @@ import { buildPresetLanes } from '../engine/presets';
 import { createSubjectCutout } from '../engine/subjectCutout';
 import { computeSubjectAxisBounds } from '../engine/subjectBounds';
 import {
+  buildArcTable,
   closestTOnRibbon,
   defaultLanes,
   defaultStretchVector,
+  evalArc,
   evalEdgeAtS,
   isPointInRibbon,
   pointOnLineAtFrac,
+  TERMINUS_GROUP_ID,
 } from '../engine/ribbon';
 import type {
   Axis,
@@ -22,6 +25,11 @@ import type {
   RibbonState,
 } from '../engine/types';
 import { bucket, track } from '../lib/analytics';
+import {
+  DEFAULT_PRICING_CONFIG,
+  pricingAnalyticsProperties,
+  type PricingConfig,
+} from '../lib/pricing';
 import {
   canExport,
   canStartNewUpload,
@@ -59,6 +67,8 @@ interface PixelStretchState {
   secondaryRibbon: RibbonState | null;
   /** True once the user has dragged a bound handle themselves - stops the subject auto-fit from overriding their choice. */
   userAdjustedBounds: boolean;
+  /** True once the user has dragged the line itself - stops the subject auto-center from overriding their choice. */
+  userAdjustedLinePos: boolean;
   ribbonOpacity: number;
   ribbonLayerMode: RibbonLayerMode;
   suggestion: Suggestion;
@@ -66,8 +76,10 @@ interface PixelStretchState {
   showPaywall: boolean;
   paywallTrigger: 'upload' | 'export' | null;
   isPaid: boolean;
+  pricingConfig: PricingConfig;
 
   markPaid: () => void;
+  setPricingConfig: (config: PricingConfig) => void;
   loadImageFromFile: (file: File) => Promise<void>;
   setAxis: (axis: Axis) => void;
   setLinePos: (pos: number) => void;
@@ -114,6 +126,7 @@ interface CheckoutSnapshot {
   ribbonOpacity: number;
   ribbonLayerMode: RibbonLayerMode;
   userAdjustedBounds: boolean;
+  userAdjustedLinePos: boolean;
   suggestion: Suggestion;
   subjectStatus: 'idle' | 'processing' | 'ready' | 'error';
 }
@@ -145,6 +158,22 @@ function buildInitialRibbon(
   };
 }
 
+function ribbonWithLinePos(state: RibbonState, dest: { width: number; height: number }, pos: number): RibbonState {
+  const oldCoord = state.linePos * (state.axis === 'row' ? dest.height : dest.width);
+  const newCoord = pos * (state.axis === 'row' ? dest.height : dest.width);
+  const delta = newCoord - oldCoord;
+  const translate = (nodes: EdgeNode[]) =>
+    nodes.map((n) => (state.axis === 'row' ? { ...n, y: n.y + delta } : { ...n, x: n.x + delta }));
+  return {
+    ...state,
+    linePos: pos,
+    laneA: translate(state.laneA),
+    laneB: translate(state.laneB),
+    laneC: translate(state.laneC),
+    laneD: translate(state.laneD),
+  };
+}
+
 function ribbonWithBounds(
   state: RibbonState,
   dest: { width: number; height: number },
@@ -165,15 +194,42 @@ function ribbonWithBounds(
   return next;
 }
 
-/** Once the subject cutout is ready, default the sampled segment to the subject's own extent - unless the user already dragged the bound handles themselves. */
+/**
+ * Once the subject cutout is ready, default the line to the subject's own
+ * extent - centered on it perpendicular to the line, spanning it along the
+ * line - unless the user already dragged the line or bound handles themselves.
+ */
 function autoFitBoundsToSubject(get: () => PixelStretchState, set: (partial: Partial<PixelStretchState>) => void) {
-  const { userAdjustedBounds, subjectImage, ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
-  if (userAdjustedBounds || !subjectImage) return;
-  const fit = computeSubjectAxisBounds(subjectImage, ribbon.axis);
-  if (!fit) return;
+  const { userAdjustedBounds, userAdjustedLinePos, subjectImage, ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } =
+    get();
+  if (!subjectImage) return;
   const dest = { width: canvasWidth, height: canvasHeight };
-  const next = ribbonWithBounds(ribbon, dest, fit.start, fit.end);
-  const nextSecondary = secondaryRibbon ? ribbonWithBounds(secondaryRibbon, dest, fit.start, fit.end) : null;
+
+  let next = ribbon;
+  let nextSecondary = secondaryRibbon;
+  let changed = false;
+
+  if (!userAdjustedLinePos) {
+    const perpendicularAxis: Axis = ribbon.axis === 'row' ? 'column' : 'row';
+    const centerFit = computeSubjectAxisBounds(subjectImage, perpendicularAxis);
+    if (centerFit) {
+      const center = (centerFit.start + centerFit.end) / 2;
+      next = ribbonWithLinePos(next, dest, center);
+      nextSecondary = nextSecondary ? ribbonWithLinePos(nextSecondary, dest, center) : null;
+      changed = true;
+    }
+  }
+
+  if (!userAdjustedBounds) {
+    const fit = computeSubjectAxisBounds(subjectImage, ribbon.axis);
+    if (fit) {
+      next = ribbonWithBounds(next, dest, fit.start, fit.end);
+      nextSecondary = nextSecondary ? ribbonWithBounds(nextSecondary, dest, fit.start, fit.end) : null;
+      changed = true;
+    }
+  }
+
+  if (!changed) return;
   recorder.push(next, nextSecondary);
   set({ ribbon: next, secondaryRibbon: nextSecondary });
 }
@@ -211,6 +267,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   ribbon: EMPTY_RIBBON,
   secondaryRibbon: null,
   userAdjustedBounds: false,
+  userAdjustedLinePos: false,
   ribbonOpacity: 1,
   ribbonLayerMode: 'behindSubject',
   suggestion: { row: 0.5, column: 0.5 },
@@ -218,16 +275,24 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   showPaywall: false,
   paywallTrigger: null,
   isPaid: getIsPaid(),
+  pricingConfig: DEFAULT_PRICING_CONFIG,
 
   markPaid() {
     setIsPaid(true);
     set({ isPaid: true });
   },
 
+  setPricingConfig(pricingConfig: PricingConfig) {
+    set({ pricingConfig });
+  },
+
   async loadImageFromFile(file: File) {
-    track('upload_started', { source: 'file' });
+    track('photo_upload_started', { source: 'file' });
     if (!canStartNewUpload()) {
-      track('paywall_viewed', { trigger: 'upload' });
+      track('paywall_viewed', {
+        ...pricingAnalyticsProperties(get().pricingConfig),
+        paywall_trigger: 'upload',
+      });
       set({ showPaywall: true, paywallTrigger: 'upload' });
       return;
     }
@@ -243,7 +308,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const width = Math.round(img.naturalWidth * scale);
     const height = Math.round(img.naturalHeight * scale);
 
-    track('upload_loaded', {
+    track('photo_upload_completed', {
       width_bucket: bucket(width, [480, 960, 1600]),
       height_bucket: bucket(height, [480, 960, 1600]),
       megapixels_bucket: bucket((img.naturalWidth * img.naturalHeight) / 1_000_000, [2, 8, 20]),
@@ -270,6 +335,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
       ribbonLayerMode: 'behindSubject',
       secondaryRibbon: null,
       userAdjustedBounds: false,
+      userAdjustedLinePos: false,
       suggestion,
       ribbon,
       recorder,
@@ -287,6 +353,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const jobId = ++subjectJobId;
     const { image } = get();
     if (!image) return;
+    track('subject_detection_started', {});
     set({
       subjectImage: null,
       subjectStatus: 'processing',
@@ -311,10 +378,14 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
         subjectProgress: 1,
         subjectMessage: 'subject ready',
       });
+      track('subject_detection_completed', {});
       autoFitBoundsToSubject(get, set);
     } catch (error) {
       if (jobId !== subjectJobId) return;
       console.warn('Subject cutout failed', error);
+      track('subject_detection_failed', {
+        error_code: error instanceof Error ? error.message : 'unknown',
+      });
       set({
         subjectImage: null,
         subjectStatus: 'error',
@@ -328,6 +399,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   cancelSubjectCutout() {
     subjectJobId += 1;
     clearScheduledSubjectCutout();
+    track('subject_detection_cancelled', {});
     set({
       subjectImage: null,
       subjectStatus: 'idle',
@@ -338,12 +410,12 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   },
 
   setAxis(axis: Axis) {
-    track('axis_selected', { axis });
+    track('editor_axis_selected', { axis });
     const { canvasWidth, canvasHeight, suggestion, recorder } = get();
     const linePos = axis === 'row' ? suggestion.row : suggestion.column;
     const ribbon = buildInitialRibbon(axis, linePos, canvasWidth, canvasHeight);
     recorder.pushImmediate(ribbon, null);
-    set({ ribbon, secondaryRibbon: null, userAdjustedBounds: false });
+    set({ ribbon, secondaryRibbon: null, userAdjustedBounds: false, userAdjustedLinePos: false });
     if (subjectStartTimer != null) {
       clearScheduledSubjectCutout();
       set({ subjectMessage: 'detecting after line choice' });
@@ -358,25 +430,11 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
 
   setLinePos(pos: number) {
     const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
-    const oldLineCoord = ribbon.linePos * (ribbon.axis === 'row' ? canvasHeight : canvasWidth);
-    const newLineCoord = pos * (ribbon.axis === 'row' ? canvasHeight : canvasWidth);
-    const delta = newLineCoord - oldLineCoord;
-    const moveRibbon = (state: RibbonState): RibbonState => {
-      const translate = (nodes: EdgeNode[]) =>
-        nodes.map((n) => (state.axis === 'row' ? { ...n, y: n.y + delta } : { ...n, x: n.x + delta }));
-      return {
-        ...state,
-        linePos: pos,
-        laneA: translate(state.laneA),
-        laneB: translate(state.laneB),
-        laneC: translate(state.laneC),
-        laneD: translate(state.laneD),
-      };
-    };
-    const next = moveRibbon(ribbon);
-    const nextSecondary = secondaryRibbon ? moveRibbon(secondaryRibbon) : null;
+    const dest = { width: canvasWidth, height: canvasHeight };
+    const next = ribbonWithLinePos(ribbon, dest, pos);
+    const nextSecondary = secondaryRibbon ? ribbonWithLinePos(secondaryRibbon, dest, pos) : null;
     recorder.push(next, nextSecondary);
-    set({ ribbon: next, secondaryRibbon: nextSecondary });
+    set({ ribbon: next, secondaryRibbon: nextSecondary, userAdjustedLinePos: true });
   },
 
   setBounds(start: number, end: number) {
@@ -465,7 +523,14 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const groupId = nanoid(6);
     const nextTarget: RibbonState = { ...target };
     for (const key of LANE_KEYS) {
-      const pos = evalEdgeAtS(target[key], t);
+      // t was found by searching arc-length-parametrized positions
+      // (closestTOnRibbon uses evalArc/buildArcTable) - placing the new
+      // node with the raw-parametrized evalEdgeAtS instead would evaluate a
+      // different point on a non-uniform-speed lane (e.g. one dragged far
+      // off-axis), landing the new cross-section away from the actual
+      // click. Use the same arc-length evaluation here so it lands exactly
+      // where the search found it.
+      const pos = evalArc(buildArcTable(target[key]), t);
       nextTarget[key] = [...target[key], { id: `${groupId}-${key}`, s: t, groupId, ...pos }];
     }
     const nextRibbon = side === 'primary' ? nextTarget : ribbon;
@@ -508,6 +573,11 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   },
 
   removeCrossSectionGroup(side: RibbonSide, groupId: string) {
+    // The terminus rung shares the cross-section group/rung machinery so it
+    // gets the same draggable bar, but it's the lane's required s=1 endpoint
+    // (stretch handle position, band far cap) - deleting it would corrupt
+    // the ribbon, so double-clicking it is a no-op instead of a delete.
+    if (groupId === TERMINUS_GROUP_ID) return;
     const { ribbon, secondaryRibbon, recorder } = get();
     const target = side === 'primary' ? ribbon : secondaryRibbon;
     if (!target) return;
@@ -522,7 +592,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   },
 
   applyPreset(name: PresetName) {
-    track('preset_applied', { preset: name });
+    track('editor_preset_applied', { preset: name });
     const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
     const applyTo = (state: RibbonState): RibbonState => {
       const lineMid = pointOnLineAtFrac(
@@ -616,9 +686,12 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
 
   goToExport() {
     get().commitInteraction();
-    track('export_clicked', { type: 'still' });
+    track('export_flow_started', {});
     if (!canExport()) {
-      track('paywall_viewed', { trigger: 'export' });
+      track('paywall_viewed', {
+        ...pricingAnalyticsProperties(get().pricingConfig),
+        paywall_trigger: 'export',
+      });
       set({ showPaywall: true, paywallTrigger: 'export' });
       return;
     }
@@ -645,6 +718,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
       ribbon: EMPTY_RIBBON,
       secondaryRibbon: null,
       userAdjustedBounds: false,
+      userAdjustedLinePos: false,
       ribbonOpacity: 1,
       ribbonLayerMode: 'behindSubject',
     });
@@ -669,6 +743,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
       ribbonOpacity,
       ribbonLayerMode,
       userAdjustedBounds,
+      userAdjustedLinePos,
       suggestion,
       subjectStatus,
     } = get();
@@ -690,6 +765,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
         ribbonOpacity,
         ribbonLayerMode,
         userAdjustedBounds,
+        userAdjustedLinePos,
         suggestion,
         subjectStatus,
       };
@@ -727,6 +803,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
         ribbonOpacity: snapshot.ribbonOpacity,
         ribbonLayerMode: snapshot.ribbonLayerMode,
         userAdjustedBounds: snapshot.userAdjustedBounds,
+        userAdjustedLinePos: snapshot.userAdjustedLinePos,
         suggestion: snapshot.suggestion,
         recorder,
       });

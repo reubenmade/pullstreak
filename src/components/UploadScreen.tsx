@@ -3,6 +3,7 @@ import { usePixelStretchStore } from '../state/store';
 
 export function UploadScreen() {
   const loadImageFromFile = usePixelStretchStore((s) => s.loadImageFromFile);
+  const unlimitedBadgeCopy = usePixelStretchStore((s) => s.pricingConfig.unlimited_badge_copy);
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
@@ -43,7 +44,7 @@ export function UploadScreen() {
       <div className="upload-free-pill" aria-hidden="true">
         <span>2 photos free</span>
         <i />
-        <span>$2 unlimited</span>
+        <span>{unlimitedBadgeCopy}</span>
       </div>
       <div className="upload-sample-label">▦ SAMPLE PHOTO</div>
 

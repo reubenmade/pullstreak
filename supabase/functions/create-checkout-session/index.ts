@@ -10,8 +10,16 @@ const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY')!, {
 });
 
 const PRICE_ID = Deno.env.get('STRIPE_PRICE_ID')!;
+const CONTROL_PRICE_ID = Deno.env.get('STRIPE_PRICE_ID_2_USD') ?? PRICE_ID;
+const TEST_PRICE_ID = Deno.env.get('STRIPE_PRICE_ID_3_USD')!;
 const SUCCESS_URL = Deno.env.get('CHECKOUT_SUCCESS_URL')!;
 const CANCEL_URL = Deno.env.get('CHECKOUT_CANCEL_URL')!;
+
+function withQueryParam(rawUrl: string, key: string, value: string) {
+  const url = new URL(rawUrl);
+  url.searchParams.set(key, value);
+  return url;
+}
 
 Deno.serve(async (req) => {
   const corsHeaders = corsHeadersFor(req);
@@ -20,21 +28,33 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const { deviceId } = await req.json();
+    const { deviceId, experimentVariant } = await req.json();
     if (typeof deviceId !== 'string' || deviceId.length < 6) {
       return new Response(JSON.stringify({ error: 'Missing deviceId' }), {
         status: 400,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
+    const variant = experimentVariant === 'test' ? 'test' : 'control';
+    const priceId = variant === 'test' ? TEST_PRICE_ID : CONTROL_PRICE_ID;
+    const priceAmountUsd = variant === 'test' ? 3 : 2;
+    const successUrl = withQueryParam(SUCCESS_URL, 'checkout', 'success');
+    successUrl.searchParams.set('session_id', '{CHECKOUT_SESSION_ID}');
+    const cancelUrl = withQueryParam(CANCEL_URL, 'checkout', 'cancel');
 
     const session = await stripe.checkout.sessions.create({
       mode: 'payment',
-      line_items: [{ price: PRICE_ID, quantity: 1 }],
+      line_items: [{ price: priceId, quantity: 1 }],
       client_reference_id: deviceId,
-      success_url: `${SUCCESS_URL}&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: CANCEL_URL,
-      metadata: { device_id: deviceId },
+      success_url: successUrl.toString(),
+      cancel_url: cancelUrl.toString(),
+      metadata: {
+        device_id: deviceId,
+        experiment_flag_key: 'pricing-lifetime-unlock',
+        experiment_variant: variant,
+        price_variant: variant === 'test' ? 'test_3usd' : 'control_2usd',
+        price_amount_usd: String(priceAmountUsd),
+      },
     });
 
     return new Response(JSON.stringify({ url: session.url }), {

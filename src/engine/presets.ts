@@ -1,5 +1,5 @@
 import { nanoid } from 'nanoid';
-import { pointOnLineAtFrac } from './ribbon';
+import { pointOnLineAtFrac, TERMINUS_GROUP_ID } from './ribbon';
 import type { Axis, EdgeNode, PresetName, RibbonState } from './types';
 
 interface Point2 {
@@ -93,6 +93,7 @@ export function buildPresetLanes(
       default:
         frames = [node(0, 0, 0), node(1, baseLen, 0)];
     }
+    frames[frames.length - 1].groupId = TERMINUS_GROUP_ID;
     result[key] = frames;
   }
 

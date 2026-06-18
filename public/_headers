@@ -14,3 +14,21 @@
 
 /models/*
   Cache-Control: public, max-age=31536000, immutable
+
+# These hashed filenames are the chunks @imgly/background-removal's
+# resources.json reassembles into the ONNX wasm runtime - they're served
+# generically as application/octet-stream (no file extension), which
+# Cloudflare's edge won't compress. Tagging the real type lets Brotli kick in
+# for the ~12MB wasm runtime. Re-check these hashes whenever the vendored
+# onnxruntime-web/background-removal assets in public/models are updated.
+/models/3dae4038fc722ce4ce041fbc9c63fd5c2d9864bc732a01994518f96e9ec2f357
+  Content-Type: application/wasm
+
+/models/ff8e86f29887739d249494309ca84dff33bef456c0346c2bbfcd21e3b388d87a
+  Content-Type: application/wasm
+
+/models/84addde9e759e397be2ee00d49a52dbf1b1a98863df325dc1c080252cbfe5fd9
+  Content-Type: application/wasm
+
+/models/aa485cf3fa61ca007b3e1ca7b65068328270f072b61cdda490b732211e1da5d9
+  Content-Type: text/javascript

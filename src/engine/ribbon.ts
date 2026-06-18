@@ -4,6 +4,17 @@ import type { EdgeNode, RenderOptions, RibbonState } from './types';
 const EDGE_SAMPLES = 120;
 const CAP_OVERSHOOT_PX = 3;
 
+/** Shared groupId tagging the far (s=1) terminus node in every lane, so it gets a draggable rung bar just like a click-added cross-section. Reserved (longer than any nanoid(6) groupId) so it can never collide with one. */
+export const TERMINUS_GROUP_ID = 'ribbon-terminus';
+
+export function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq)) : 0;
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
 export interface ImageDims {
   width: number;
   height: number;
@@ -352,7 +363,12 @@ export function isPointInRibbon(state: RibbonState, x: number, y: number): boole
   return inside;
 }
 
-/** Finds the T-position (0=at the line, 1=initial stretch end) closest to (x, y), for click-to-twist. */
+/**
+ * Finds the T-position (0=at the line, 1=initial stretch end) closest to
+ * (x, y), for click-to-twist. Measures against the actual laneA-laneD
+ * segment at each T (not just its midpoint), so a click anywhere across the
+ * band's width - not only dead-center - still finds the T directly under it.
+ */
 export function closestTOnRibbon(state: RibbonState, x: number, y: number): number {
   const tableA = buildArcTable(state.laneA);
   const tableD = buildArcTable(state.laneD);
@@ -363,9 +379,7 @@ export function closestTOnRibbon(state: RibbonState, x: number, y: number): numb
     const t = i / samples;
     const left = evalArc(tableA, t);
     const right = evalArc(tableD, t);
-    const mx = (left.x + right.x) / 2;
-    const my = (left.y + right.y) / 2;
-    const dist = Math.hypot(mx - x, my - y);
+    const dist = distToSegment(x, y, left.x, left.y, right.x, right.y);
     if (dist < bestDist) {
       bestDist = dist;
       bestT = t;
@@ -402,7 +416,7 @@ export function defaultLanes(
     const far = { x: onLine.x + stretchVector.x, y: onLine.y + stretchVector.y };
     result[key] = [
       { id: `${key}-0`, s: 0, ...onLine },
-      { id: `${key}-1`, s: 1, ...far },
+      { id: `${key}-1`, s: 1, groupId: TERMINUS_GROUP_ID, ...far },
     ];
   }
   return result;

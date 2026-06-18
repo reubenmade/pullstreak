@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { evalEdgeAtS, pointOnLineAtFrac, renderFrame, stretchHandlePosition } from '../engine/ribbon';
+import { distToSegment, evalEdgeAtS, pointOnLineAtFrac, renderFrame, stretchHandlePosition } from '../engine/ribbon';
 import type { EdgeNode, RibbonState } from '../engine/types';
+import { track } from '../lib/analytics';
 import { usePixelStretchStore, type LaneKey, type RibbonSide } from '../state/store';
 
 export type EditPhase = 'line' | 'shape';
@@ -87,14 +88,6 @@ function getGroupRungs(ribbon: RibbonState, side: RibbonSide): Rung[] {
     if (pts.length === RUNG_LANE_ORDER.length) rungs.push({ side, groupId, pts });
   }
   return rungs;
-}
-
-function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lenSq = dx * dx + dy * dy;
-  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq)) : 0;
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
 function drawCurve(ctx: CanvasRenderingContext2D, nodes: EdgeNode[], style: string, width: number) {
@@ -464,7 +457,16 @@ export function EditorCanvas({ phase }: Props) {
 
   function handlePointerUp() {
     flushPendingMove();
-    if (draggingRef.current) commitInteraction();
+    if (draggingRef.current) {
+      if (draggingRef.current === 'stretch-primary' || draggingRef.current === 'stretch-mirror') {
+        track('editor_ribbon_stretched', {
+          axis: ribbon.axis,
+          side: draggingRef.current === 'stretch-primary' ? 'primary' : 'secondary',
+          mirrored: Boolean(secondaryRibbon),
+        });
+      }
+      commitInteraction();
+    }
     draggingRef.current = null;
     draggingLaneRef.current = null;
     draggingGroupRef.current = null;

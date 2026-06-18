@@ -342,6 +342,13 @@ button {
   align-items: stretch;
   justify-content: center;
   padding: 0;
+  /* The controls panel below is absolutely positioned (so it can float over
+     the canvas, e.g. on the desktop side-panel layout), so it doesn't push
+     this flex sibling up by itself - without reserving its real measured
+     height here, a tall portrait photo renders full-bleed behind it and the
+     bottom of the photo (line/handles included) becomes untouchable. */
+  padding-bottom: var(--controls-reserve, 0px);
+  transition: padding-bottom 0.2s ease;
   overflow: hidden;
   background: #050506;
 }
@@ -370,6 +377,31 @@ button {
   background: rgba(22, 22, 24, 0.78);
   box-shadow: var(--shadow-panel);
   backdrop-filter: blur(18px);
+}
+
+.editor-controls--collapsed {
+  gap: 0;
+  padding-bottom: 6px;
+}
+
+.editor-controls-handle {
+  align-self: center;
+  width: 64px;
+  height: 20px;
+  margin: -6px 0 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.editor-controls-handle-bar {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(245, 245, 242, 0.32);
 }
 
 .editor-control-label {

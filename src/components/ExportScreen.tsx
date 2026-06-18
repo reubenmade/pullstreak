@@ -39,25 +39,41 @@ export function ExportScreen() {
     const renderOptions = { ribbonOpacity, ribbonLayerMode, subjectImage, secondaryRibbon };
     const startedAt = performance.now();
 
+    track('export_render_started', { asset_type: 'photo' });
     exportStillBlob(image, ribbon, canvasWidth, canvasHeight, renderOptions)
       .then((blob) => {
         setStillUrl(URL.createObjectURL(blob));
-        track('export_succeeded', { type: 'still', duration_bucket: bucket(performance.now() - startedAt, [200, 1000, 3000]) });
+        track('export_render_completed', {
+          asset_type: 'photo',
+          duration_bucket: bucket(performance.now() - startedAt, [200, 1000, 3000]),
+        });
       })
       .catch(() => {
-        track('export_failed', { type: 'still', browser: navigator.userAgent, error_code: 'still_render_failed' });
+        track('export_render_failed', {
+          asset_type: 'photo',
+          browser: navigator.userAgent,
+          error_code: 'still_render_failed',
+        });
       });
 
     const log = getCompressedLog();
+    track('export_render_started', { asset_type: 'video' });
     recordReplayVideo(image, log, canvasWidth, canvasHeight, renderOptions, (p) => setProgress(p.fraction))
       .then((blob) => {
         setVideoBlob(blob);
         setVideoUrl(URL.createObjectURL(blob));
-        track('export_succeeded', { type: 'video', duration_bucket: bucket(performance.now() - startedAt, [1000, 4000, 10000]) });
+        track('export_render_completed', {
+          asset_type: 'video',
+          duration_bucket: bucket(performance.now() - startedAt, [1000, 4000, 10000]),
+        });
       })
       .catch((e) => {
         setVideoError(e instanceof Error ? e.message : 'Video export failed');
-        track('export_failed', { type: 'video', browser: navigator.userAgent, error_code: e instanceof Error ? e.message : 'unknown' });
+        track('export_render_failed', {
+          asset_type: 'video',
+          browser: navigator.userAgent,
+          error_code: e instanceof Error ? e.message : 'unknown',
+        });
       })
       .finally(() => setGenerating(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -83,11 +99,13 @@ export function ExportScreen() {
     if (nav.canShare?.({ files: [file] }) && nav.share) {
       try {
         await nav.share({ files: [file], text: SHARE_CAPTION });
+        track('export_shared', { asset_type: 'video', method: 'native_share' });
         return;
       } catch {
         // fall through to download
       }
     }
+    track('export_downloaded', { asset_type: 'video', method: 'share_fallback_download' });
     downloadBlob(videoBlob, file.name);
   }
 
@@ -138,7 +156,10 @@ export function ExportScreen() {
               onClick={() =>
                 fetch(stillUrl)
                   .then((r) => r.blob())
-                  .then((b) => downloadBlob(b, 'pixel-stretch.png'))
+                  .then((b) => {
+                    track('export_downloaded', { asset_type: 'photo', method: 'direct_download' });
+                    downloadBlob(b, 'pixel-stretch.png');
+                  })
               }
             >
               Download still
@@ -147,7 +168,10 @@ export function ExportScreen() {
           {videoBlob && (
             <button
               className="secondary-btn"
-              onClick={() => downloadBlob(videoBlob, `pixel-stretch.${extensionFor(videoBlob.type)}`)}
+              onClick={() => {
+                track('export_downloaded', { asset_type: 'video', method: 'direct_download' });
+                downloadBlob(videoBlob, `pixel-stretch.${extensionFor(videoBlob.type)}`);
+              }}
             >
               Download video
             </button>

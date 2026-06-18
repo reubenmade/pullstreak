@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { PRESET_LIST } from '../engine/presets';
+import { track } from '../lib/analytics';
 import { usePixelStretchStore } from '../state/store';
 import { EditorCanvas } from './EditorCanvas';
 
@@ -35,7 +36,10 @@ function PresetIcon({ name }: { name: string }) {
 export function EditorScreen() {
   const [phase, setPhase] = useState<'line' | 'shape'>('line');
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [controlsCollapsed, setControlsCollapsed] = useState(false);
+  const [controlsReserve, setControlsReserve] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const controlsRef = useRef<HTMLDivElement>(null);
 
   const ribbon = usePixelStretchStore((s) => s.ribbon);
   const ribbonOpacity = usePixelStretchStore((s) => s.ribbonOpacity);
@@ -59,11 +63,36 @@ export function EditorScreen() {
     if (!file || !file.type.startsWith('image/')) return;
     setPhase('line');
     setAdvancedOpen(false);
+    setControlsCollapsed(false);
     void loadImageFromFile(file);
   }
 
+  useEffect(() => {
+    track('editor_phase_viewed', { phase });
+  }, [phase]);
+
+  // Reserves the controls panel's actual on-screen height for the canvas
+  // area below it (see .editor-canvas-wrap), since the panel is absolutely
+  // positioned and would otherwise float over the bottom of a tall photo -
+  // covering the line/handles there with nothing left to drag. Re-measures
+  // on its own whenever the panel's content (and so its height) changes,
+  // e.g. toggling the Advanced section or collapsing the panel.
+  useEffect(() => {
+    const el = controlsRef.current;
+    if (!el) return;
+    const measure = () => setControlsReserve(Math.max(0, window.innerHeight - el.getBoundingClientRect().top));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
   return (
-    <div className="editor-screen">
+    <div className="editor-screen" style={{ '--controls-reserve': `${controlsReserve}px` } as CSSProperties}>
       <div className="editor-topbar">
         <button
           className="icon-btn"
@@ -99,8 +128,20 @@ export function EditorScreen() {
 
       <EditorCanvas phase={phase} />
 
-      <div className="editor-controls">
-        {phase === 'line' ? (
+      <div
+        ref={controlsRef}
+        className={`editor-controls${controlsCollapsed ? ' editor-controls--collapsed' : ''}`}
+      >
+        <button
+          type="button"
+          className="editor-controls-handle"
+          onClick={() => setControlsCollapsed((value) => !value)}
+          aria-expanded={!controlsCollapsed}
+          aria-label={controlsCollapsed ? 'Show tools' : 'Hide tools'}
+        >
+          <span className="editor-controls-handle-bar" />
+        </button>
+        {controlsCollapsed ? null : phase === 'line' ? (
           <>
             {subjectStatus === 'processing' && (
               <div className="subject-inline">

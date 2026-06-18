@@ -1,4 +1,5 @@
 import posthog from 'posthog-js';
+import { PRICE_EXPERIMENT_FLAG_KEY } from './pricing';
 
 const key = import.meta.env.VITE_POSTHOG_KEY;
 const host = import.meta.env.VITE_POSTHOG_HOST;
@@ -12,6 +13,7 @@ export function initAnalytics() {
     disable_session_recording: true,
     autocapture: false,
     capture_pageview: false,
+    flag_keys: [PRICE_EXPERIMENT_FLAG_KEY],
   });
 }
 
@@ -23,6 +25,27 @@ export function track(event: string, properties?: Record<string, unknown>) {
 export function identify(userId: string) {
   if (!key) return;
   posthog.identify(userId);
+}
+
+export function registerProperties(properties: Record<string, unknown>) {
+  if (!key) return;
+  posthog.register(properties);
+}
+
+export function getFeatureFlag(flagKey: string): boolean | string | undefined {
+  if (!key) return undefined;
+  return posthog.getFeatureFlag(flagKey);
+}
+
+export function onFeatureFlags(
+  callback: (
+    flags: string[],
+    flagVariants: Record<string, string | boolean>,
+    meta?: { errorsLoading?: boolean },
+  ) => void,
+) {
+  if (!key) return;
+  posthog.onFeatureFlags(callback);
 }
 
 // Buckets a raw number into a coarse label so analytics never carries exact
