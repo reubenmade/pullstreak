@@ -28,11 +28,18 @@ export function buildPresetLanes(
   boundEnd: number,
   width: number,
   height: number,
+  stretchVector?: Point2,
 ): Pick<RibbonState, 'laneA' | 'laneB' | 'laneC' | 'laneD'> {
   const scale = Math.min(width, height);
   const dest = { width, height };
   const lineState = { axis, linePos, boundStart, boundEnd };
-  const stretchDir: Point2 = axis === 'row' ? { x: 0, y: 1 } : { x: 1, y: 0 };
+  const fallbackStretchDir: Point2 = axis === 'row' ? { x: 0, y: 1 } : { x: 1, y: 0 };
+  const stretchLen = stretchVector ? Math.hypot(stretchVector.x, stretchVector.y) : 0;
+  const baseLen = Math.max(24, stretchLen || scale * 0.35);
+  const stretchDir: Point2 =
+    stretchLen > 0.001
+      ? { x: stretchVector!.x / stretchLen, y: stretchVector!.y / stretchLen }
+      : fallbackStretchDir;
   const lineDir: Point2 = axis === 'row' ? { x: 1, y: 0 } : { x: 0, y: 1 };
 
   const result = {} as Pick<RibbonState, 'laneA' | 'laneB' | 'laneC' | 'laneD'>;
@@ -52,22 +59,22 @@ export function buildPresetLanes(
     let frames: EdgeNode[];
     switch (name) {
       case 'snap':
-        frames = [node(0, 0, 0), node(1, scale * 0.35, 0)];
+        frames = [node(0, 0, 0), node(1, baseLen, 0)];
         break;
       case 'swoosh':
         frames = [
           node(0, 0, 0),
-          node(0.5, scale * 0.25, centerOffset * scale * 0.15),
+          node(0.5, baseLen * 0.55, centerOffset * scale * 0.15),
           // pull outer lanes back toward center at the far end for a taper/pinch
-          node(1, scale * 0.55, centerOffset * -scale * 0.3),
+          node(1, baseLen, centerOffset * -scale * 0.3),
         ];
         break;
       case 'wave':
         frames = [
           node(0, 0, 0),
-          node(0.3, scale * 0.18, scale * 0.12),
-          node(0.6, scale * 0.36, -scale * 0.12),
-          node(1, scale * 0.55, scale * 0.12),
+          node(0.3, baseLen * 0.32, scale * 0.12),
+          node(0.6, baseLen * 0.68, -scale * 0.12),
+          node(1, baseLen, scale * 0.12),
         ];
         break;
       case 'spiral': {
@@ -78,13 +85,13 @@ export function buildPresetLanes(
           const t = i / steps;
           const ang = t * turns * Math.PI * 2;
           const rad = scale * 0.05 + t * scale * 0.18;
-          pts.push(node(t, t * scale * 0.5 + Math.cos(ang) * rad * 0.3, Math.sin(ang) * rad + centerOffset * scale * 0.1));
+          pts.push(node(t, t * baseLen + Math.cos(ang) * rad * 0.3, Math.sin(ang) * rad + centerOffset * scale * 0.1));
         }
         frames = pts;
         break;
       }
       default:
-        frames = [node(0, 0, 0), node(1, scale * 0.35, 0)];
+        frames = [node(0, 0, 0), node(1, baseLen, 0)];
     }
     result[key] = frames;
   }

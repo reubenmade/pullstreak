@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { evalEdgeAtS, renderFrame, stretchHandlePosition } from '../engine/ribbon';
+import { evalEdgeAtS, pointOnLineAtFrac, renderFrame, stretchHandlePosition } from '../engine/ribbon';
 import type { EdgeNode, RibbonState } from '../engine/types';
-import { usePixelStretchStore, type LaneKey } from '../state/store';
+import { usePixelStretchStore, type LaneKey, type RibbonSide } from '../state/store';
 
 export type EditPhase = 'line' | 'shape';
 
@@ -10,6 +10,7 @@ interface Props {
 }
 
 interface Handle {
+  side: RibbonSide;
   lane: LaneKey;
   id: string;
   x: number;
@@ -34,19 +35,19 @@ function clientToCanvasCoords(
   return { x, y };
 }
 
-function getHandles(ribbon: RibbonState): Handle[] {
+function getHandles(ribbon: RibbonState, side: RibbonSide): Handle[] {
   const handles: Handle[] = [];
   for (const n of ribbon.laneA) {
-    handles.push({ lane: 'laneA', id: n.id, x: n.x, y: n.y, draggable: n.s !== 0 });
+    handles.push({ side, lane: 'laneA', id: n.id, x: n.x, y: n.y, draggable: n.s !== 0 });
   }
   for (const n of ribbon.laneD) {
-    handles.push({ lane: 'laneD', id: n.id, x: n.x, y: n.y, draggable: n.s !== 0 });
+    handles.push({ side, lane: 'laneD', id: n.id, x: n.x, y: n.y, draggable: n.s !== 0 });
   }
   for (const n of ribbon.laneB) {
-    if (n.s !== 0 && n.s !== 1) handles.push({ lane: 'laneB', id: n.id, x: n.x, y: n.y, draggable: true });
+    if (n.s !== 0) handles.push({ side, lane: 'laneB', id: n.id, x: n.x, y: n.y, draggable: true });
   }
   for (const n of ribbon.laneC) {
-    if (n.s !== 0 && n.s !== 1) handles.push({ lane: 'laneC', id: n.id, x: n.x, y: n.y, draggable: true });
+    if (n.s !== 0) handles.push({ side, lane: 'laneC', id: n.id, x: n.x, y: n.y, draggable: true });
   }
   return handles;
 }
@@ -67,6 +68,7 @@ function drawCurve(ctx: CanvasRenderingContext2D, nodes: EdgeNode[], style: stri
 function drawOverlay(
   ctx: CanvasRenderingContext2D,
   ribbon: RibbonState,
+  secondaryRibbon: RibbonState | null,
   width: number,
   height: number,
   phase: EditPhase,
@@ -112,30 +114,61 @@ function drawOverlay(
       ctx.stroke();
     }
 
-    // stretch handle: sets the pre-warp length & direction of the ribbon
+    // stretch handle: 1D slider, strictly perpendicular to the line - just
+    // how far the ribbon reaches, no direction/taper until the warp screen
+    const lineMid = pointOnLineAtFrac(
+      { axis: ribbon.axis, linePos: ribbon.linePos, boundStart: ribbon.boundStart, boundEnd: ribbon.boundEnd },
+      { width, height },
+      0.5,
+    );
     const stretchPt = stretchHandlePosition(ribbon);
+    const mirrorPt = secondaryRibbon ? stretchHandlePosition(secondaryRibbon) : lineMid;
     ctx.beginPath();
-    ctx.moveTo(startPt.x, startPt.y);
+    ctx.moveTo(lineMid.x, lineMid.y);
     ctx.lineTo(stretchPt.x, stretchPt.y);
-    ctx.lineTo(endPt.x, endPt.y);
+    if (secondaryRibbon) {
+      ctx.moveTo(lineMid.x, lineMid.y);
+      ctx.lineTo(mirrorPt.x, mirrorPt.y);
+    }
     ctx.strokeStyle = 'rgba(255,59,107,0.6)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(stretchPt.x, stretchPt.y, draggingId === 'stretch' ? 16 : 13, 0, Math.PI * 2);
-    ctx.fillStyle = draggingId === 'stretch' ? '#ffd23b' : '#ff3b6b';
-    ctx.fill();
     ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(0,0,0,0.4)';
     ctx.stroke();
+    for (const [pt, id, label] of [
+      [stretchPt, 'stretch-primary', ribbon.axis === 'row' ? '↓' : '→'],
+      [mirrorPt, 'stretch-mirror', ribbon.axis === 'row' ? '↑' : '←'],
+    ] as const) {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, draggingId === id ? 16 : 13, 0, Math.PI * 2);
+      ctx.fillStyle = draggingId === id ? '#ffd23b' : '#ff3b6b';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.stroke();
+      ctx.fillStyle = '#0b0b0d';
+      ctx.font = 'bold 18px Archivo, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, pt.x, pt.y + 0.5);
+    }
   } else {
+    if (secondaryRibbon) {
+      drawCurve(ctx, secondaryRibbon.laneA, 'rgba(199,251,58,0.32)', 2);
+      drawCurve(ctx, secondaryRibbon.laneB, 'rgba(199,251,58,0.18)', 1);
+      drawCurve(ctx, secondaryRibbon.laneC, 'rgba(199,251,58,0.18)', 1);
+      drawCurve(ctx, secondaryRibbon.laneD, 'rgba(199,251,58,0.46)', 1.5);
+    }
     drawCurve(ctx, ribbon.laneA, 'rgba(255,255,255,0.4)', 2);
     drawCurve(ctx, ribbon.laneB, 'rgba(255,255,255,0.2)', 1);
     drawCurve(ctx, ribbon.laneC, 'rgba(255,255,255,0.2)', 1);
     drawCurve(ctx, ribbon.laneD, 'rgba(255,255,255,0.7)', 1.5);
 
-    for (const h of getHandles(ribbon)) {
-      const isDragging = h.id === draggingId;
+    const handles = [
+      ...(secondaryRibbon ? getHandles(secondaryRibbon, 'secondary') : []),
+      ...getHandles(ribbon, 'primary'),
+    ];
+    for (const h of handles) {
+      const handleId = `${h.side}:${h.id}`;
+      const isDragging = handleId === draggingId;
       ctx.beginPath();
       const r = !h.draggable ? 6 : isDragging ? 14 : 11;
       ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
@@ -143,7 +176,9 @@ function drawOverlay(
         ? 'rgba(255,255,255,0.6)'
         : isDragging
           ? '#ffd23b'
-          : '#ff3b6b';
+          : h.side === 'secondary'
+            ? '#c7fb3a'
+            : '#ff3b6b';
       ctx.fill();
       ctx.lineWidth = 2;
       ctx.strokeStyle = 'rgba(0,0,0,0.4)';
@@ -159,12 +194,17 @@ export function EditorCanvas({ phase }: Props) {
   const draggingLaneRef = useRef<LaneKey | null>(null);
 
   const image = usePixelStretchStore((s) => s.image);
+  const subjectImage = usePixelStretchStore((s) => s.subjectImage);
   const canvasWidth = usePixelStretchStore((s) => s.canvasWidth);
   const canvasHeight = usePixelStretchStore((s) => s.canvasHeight);
   const ribbon = usePixelStretchStore((s) => s.ribbon);
+  const secondaryRibbon = usePixelStretchStore((s) => s.secondaryRibbon);
+  const ribbonOpacity = usePixelStretchStore((s) => s.ribbonOpacity);
+  const ribbonLayerMode = usePixelStretchStore((s) => s.ribbonLayerMode);
   const setLinePos = usePixelStretchStore((s) => s.setLinePos);
   const setBounds = usePixelStretchStore((s) => s.setBounds);
-  const setStretchHandle = usePixelStretchStore((s) => s.setStretchHandle);
+  const setStretchLength = usePixelStretchStore((s) => s.setStretchLength);
+  const setMirrorStretchLength = usePixelStretchStore((s) => s.setMirrorStretchLength);
   const updateNodePosition = usePixelStretchStore((s) => s.updateNodePosition);
   const addCrossSectionAt = usePixelStretchStore((s) => s.addCrossSectionAt);
   const commitInteraction = usePixelStretchStore((s) => s.commitInteraction);
@@ -174,14 +214,26 @@ export function EditorCanvas({ phase }: Props) {
     if (!canvas || !image) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    renderFrame(ctx, image, ribbon, canvasWidth, canvasHeight);
-    drawOverlay(ctx, ribbon, canvasWidth, canvasHeight, phase, draggingRef.current);
-  }, [image, ribbon, canvasWidth, canvasHeight, phase]);
+    renderFrame(ctx, image, ribbon, canvasWidth, canvasHeight, {
+      ribbonOpacity,
+      ribbonLayerMode,
+      subjectImage,
+      secondaryRibbon,
+    });
+    drawOverlay(ctx, ribbon, secondaryRibbon, canvasWidth, canvasHeight, phase, draggingRef.current);
+  }, [image, ribbon, secondaryRibbon, canvasWidth, canvasHeight, phase, ribbonOpacity, ribbonLayerMode, subjectImage]);
 
-  function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | 'stretch' | null {
+  function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | null {
     const radius = Math.max(20, Math.min(canvasWidth, canvasHeight) * 0.045);
     const stretchPt = stretchHandlePosition(ribbon);
-    if (Math.hypot(stretchPt.x - x, stretchPt.y - y) <= radius) return 'stretch';
+    const lineMid = pointOnLineAtFrac(
+      { axis: ribbon.axis, linePos: ribbon.linePos, boundStart: ribbon.boundStart, boundEnd: ribbon.boundEnd },
+      { width: canvasWidth, height: canvasHeight },
+      0.5,
+    );
+    const mirrorPt = secondaryRibbon ? stretchHandlePosition(secondaryRibbon) : lineMid;
+    if (Math.hypot(stretchPt.x - x, stretchPt.y - y) <= radius) return 'stretch-primary';
+    if (Math.hypot(mirrorPt.x - x, mirrorPt.y - y) <= radius) return 'stretch-mirror';
     const startPt = evalEdgeAtS(ribbon.laneA, 0);
     const endPt = evalEdgeAtS(ribbon.laneD, 0);
     if (Math.hypot(startPt.x - x, startPt.y - y) <= radius) return 'bound-start';
@@ -189,13 +241,17 @@ export function EditorCanvas({ phase }: Props) {
     return null;
   }
 
-  function findNearestHandle(x: number, y: number): { lane: LaneKey; id: string } | null {
+  function findNearestHandle(x: number, y: number): { side: RibbonSide; lane: LaneKey; id: string } | null {
     const radius = Math.max(20, Math.min(canvasWidth, canvasHeight) * 0.045);
-    let best: { lane: LaneKey; id: string; dist: number } | null = null;
-    for (const h of getHandles(ribbon)) {
+    let best: { side: RibbonSide; lane: LaneKey; id: string; dist: number } | null = null;
+    const handles = [
+      ...(secondaryRibbon ? getHandles(secondaryRibbon, 'secondary') : []),
+      ...getHandles(ribbon, 'primary'),
+    ];
+    for (const h of handles) {
       if (!h.draggable) continue;
       const dist = Math.hypot(h.x - x, h.y - y);
-      if (dist <= radius && (!best || dist < best.dist)) best = { lane: h.lane, id: h.id, dist };
+      if (dist <= radius && (!best || dist < best.dist)) best = { side: h.side, lane: h.lane, id: h.id, dist };
     }
     return best;
   }
@@ -215,9 +271,12 @@ export function EditorCanvas({ phase }: Props) {
 
     if (phase === 'line') {
       const handle = lineHandleHitTest(x, y);
-      if (handle === 'stretch') {
-        draggingRef.current = 'stretch';
-        setStretchHandle(x, y);
+      if (handle === 'stretch-primary') {
+        draggingRef.current = 'stretch-primary';
+        setStretchLength(x, y);
+      } else if (handle === 'stretch-mirror') {
+        draggingRef.current = 'stretch-mirror';
+        setMirrorStretchLength(x, y);
       } else if (handle) {
         draggingRef.current = handle;
         moveBoundHandle(handle, x, y);
@@ -229,9 +288,9 @@ export function EditorCanvas({ phase }: Props) {
     } else {
       const hit = findNearestHandle(x, y);
       if (hit) {
-        draggingRef.current = hit.id;
+        draggingRef.current = `${hit.side}:${hit.id}`;
         draggingLaneRef.current = hit.lane;
-        updateNodePosition(hit.lane, hit.id, x, y);
+        updateNodePosition(hit.side, hit.lane, hit.id, x, y);
       } else {
         addCrossSectionAt(x, y);
       }
@@ -244,8 +303,10 @@ export function EditorCanvas({ phase }: Props) {
     const { x, y } = clientToCanvasCoords(e, canvas, canvasWidth, canvasHeight);
 
     if (phase === 'line') {
-      if (draggingRef.current === 'stretch') {
-        setStretchHandle(x, y);
+      if (draggingRef.current === 'stretch-primary') {
+        setStretchLength(x, y);
+      } else if (draggingRef.current === 'stretch-mirror') {
+        setMirrorStretchLength(x, y);
       } else if (draggingRef.current === 'bound-start' || draggingRef.current === 'bound-end') {
         moveBoundHandle(draggingRef.current, x, y);
       } else if (draggingRef.current === 'line') {
@@ -253,7 +314,8 @@ export function EditorCanvas({ phase }: Props) {
         setLinePos(Math.min(1, Math.max(0, pos)));
       }
     } else if (draggingLaneRef.current) {
-      updateNodePosition(draggingLaneRef.current, draggingRef.current, x, y);
+      const [side, id] = draggingRef.current.split(':') as [RibbonSide, string];
+      updateNodePosition(side, draggingLaneRef.current, id, x, y);
     }
   }
 

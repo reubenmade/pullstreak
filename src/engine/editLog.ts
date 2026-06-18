@@ -1,6 +1,6 @@
 import type { EditLogEntry, RibbonState } from './types';
 
-function cloneState(state: RibbonState): RibbonState {
+export function cloneRibbonState(state: RibbonState): RibbonState {
   return {
     axis: state.axis,
     linePos: state.linePos,
@@ -20,29 +20,43 @@ export class EditLogRecorder {
   private lastPushAt = -Infinity;
   private readonly minIntervalMs = 33; // ~30Hz while dragging
 
-  start(initial: RibbonState) {
+  start(initial: RibbonState, secondary?: RibbonState | null) {
     this.startedAt = performance.now();
-    this.entries = [{ t: 0, state: cloneState(initial) }];
+    this.entries = [
+      {
+        t: 0,
+        state: cloneRibbonState(initial),
+        secondaryState: secondary ? cloneRibbonState(secondary) : null,
+      },
+    ];
     this.lastPushAt = 0;
   }
 
   /** Force-push regardless of throttle, e.g. for discrete events (axis change, preset tap). */
-  pushImmediate(state: RibbonState) {
-    if (this.startedAt == null) this.start(state);
+  pushImmediate(state: RibbonState, secondary?: RibbonState | null) {
+    if (this.startedAt == null) this.start(state, secondary);
     const t = performance.now() - this.startedAt!;
-    this.entries.push({ t, state: cloneState(state) });
+    this.entries.push({
+      t,
+      state: cloneRibbonState(state),
+      secondaryState: secondary ? cloneRibbonState(secondary) : null,
+    });
     this.lastPushAt = t;
   }
 
   /** Throttled push, intended to be called every animation frame while interacting. */
-  push(state: RibbonState) {
+  push(state: RibbonState, secondary?: RibbonState | null) {
     if (this.startedAt == null) {
-      this.start(state);
+      this.start(state, secondary);
       return;
     }
     const t = performance.now() - this.startedAt;
     if (t - this.lastPushAt < this.minIntervalMs) return;
-    this.entries.push({ t, state: cloneState(state) });
+    this.entries.push({
+      t,
+      state: cloneRibbonState(state),
+      secondaryState: secondary ? cloneRibbonState(secondary) : null,
+    });
     this.lastPushAt = t;
   }
 
@@ -79,15 +93,19 @@ export function compressForReplay(
   const { idleThresholdMs = 500, idleKeepMs = 120, minDurationMs = 2500, maxDurationMs = 9000 } =
     opts;
   if (entries.length === 0) return entries;
-  if (entries.length === 1) return [{ t: 0, state: entries[0].state }];
+  if (entries.length === 1) {
+    return [{ t: 0, state: entries[0].state, secondaryState: entries[0].secondaryState }];
+  }
 
-  const squashed: EditLogEntry[] = [{ t: 0, state: entries[0].state }];
+  const squashed: EditLogEntry[] = [
+    { t: 0, state: entries[0].state, secondaryState: entries[0].secondaryState },
+  ];
   let cursor = 0;
   for (let i = 1; i < entries.length; i++) {
     const rawGap = entries[i].t - entries[i - 1].t;
     const gap = rawGap > idleThresholdMs ? idleKeepMs : Math.max(0, rawGap);
     cursor += gap;
-    squashed.push({ t: cursor, state: entries[i].state });
+    squashed.push({ t: cursor, state: entries[i].state, secondaryState: entries[i].secondaryState });
   }
 
   const naturalDuration = squashed[squashed.length - 1].t || 1;
@@ -95,14 +113,18 @@ export function compressForReplay(
   if (naturalDuration > maxDurationMs) scale = maxDurationMs / naturalDuration;
   else if (naturalDuration < minDurationMs) scale = Math.min(3, minDurationMs / naturalDuration);
 
-  return squashed.map((e) => ({ t: e.t * scale, state: e.state }));
+  return squashed.map((e) => ({
+    t: e.t * scale,
+    state: e.state,
+    secondaryState: e.secondaryState,
+  }));
 }
 
 /** Returns the state that was active at playback time `t` (ms), with a running cursor for perf. */
 export function makeStateSampler(entries: EditLogEntry[]) {
   let i = 0;
-  return (t: number): RibbonState => {
+  return (t: number): EditLogEntry => {
     while (i < entries.length - 1 && entries[i + 1].t <= t) i++;
-    return entries[i].state;
+    return entries[i];
   };
 }

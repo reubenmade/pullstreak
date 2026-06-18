@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Design reference assets, not app code
+Stretch app design specs/
+Stretch app design specs.zip

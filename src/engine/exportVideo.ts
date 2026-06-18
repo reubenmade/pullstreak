@@ -1,6 +1,6 @@
 import { renderFrame } from './ribbon';
 import { makeStateSampler } from './editLog';
-import type { EditLogEntry, RibbonState } from './types';
+import type { EditLogEntry, RenderOptions, RibbonState } from './types';
 
 export function pickSupportedMimeType(): string {
   const candidates = [
@@ -20,6 +20,7 @@ export async function exportStillBlob(
   state: RibbonState,
   width: number,
   height: number,
+  options?: RenderOptions,
   mime: string = 'image/png',
 ): Promise<Blob> {
   const canvas = document.createElement('canvas');
@@ -27,7 +28,7 @@ export async function exportStillBlob(
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D context unavailable');
-  renderFrame(ctx, image, state, width, height);
+  renderFrame(ctx, image, state, width, height, options);
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('toBlob failed'))), mime);
   });
@@ -47,6 +48,7 @@ export async function recordReplayVideo(
   compressedLog: EditLogEntry[],
   width: number,
   height: number,
+  options?: RenderOptions,
   onProgress?: (p: ReplayProgress) => void,
 ): Promise<Blob> {
   if (compressedLog.length === 0) throw new Error('Nothing to replay');
@@ -68,7 +70,7 @@ export async function recordReplayVideo(
 
   const totalDuration = compressedLog[compressedLog.length - 1].t;
   const sampler = makeStateSampler(compressedLog);
-  const finalState = compressedLog[compressedLog.length - 1].state;
+  const finalEntry = compressedLog[compressedLog.length - 1];
 
   return new Promise((resolve, reject) => {
     recorder.onerror = (e) => reject(e);
@@ -79,14 +81,24 @@ export async function recordReplayVideo(
 
     function tick() {
       const elapsed = performance.now() - startedAt;
-      const state = sampler(Math.min(elapsed, totalDuration));
-      renderFrame(ctx!, image, state, width, height);
+      const entry = sampler(Math.min(elapsed, totalDuration));
+      renderFrame(ctx!, image, entry.state, width, height, {
+        ribbonOpacity: options?.ribbonOpacity ?? 1,
+        ribbonLayerMode: options?.ribbonLayerMode ?? 'front',
+        subjectImage: options?.subjectImage,
+        secondaryRibbon: entry.secondaryState,
+      });
       onProgress?.({ fraction: Math.min(1, elapsed / Math.max(1, totalDuration)) });
 
       if (elapsed < totalDuration) {
         requestAnimationFrame(tick);
       } else {
-        renderFrame(ctx!, image, finalState, width, height);
+        renderFrame(ctx!, image, finalEntry.state, width, height, {
+          ribbonOpacity: options?.ribbonOpacity ?? 1,
+          ribbonLayerMode: options?.ribbonLayerMode ?? 'front',
+          subjectImage: options?.subjectImage,
+          secondaryRibbon: finalEntry.secondaryState,
+        });
         // hold the final frame briefly so the finished result reads clearly
         setTimeout(() => recorder.stop(), 500);
       }

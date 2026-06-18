@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { EditLogRecorder, compressForReplay } from '../engine/editLog';
 import { suggestLinePositions } from '../engine/lineSuggestion';
 import { buildPresetLanes } from '../engine/presets';
+import { createSubjectCutout } from '../engine/subjectCutout';
 import {
   closestTOnRibbon,
   defaultLanes,
@@ -10,12 +11,27 @@ import {
   evalEdgeAtS,
   isPointInRibbon,
   pointOnLineAtFrac,
-  stretchHandlePosition,
 } from '../engine/ribbon';
-import type { Axis, EdgeNode, EditLogEntry, PresetName, RibbonState } from '../engine/types';
-import { canStartNewUpload, incrementFreeUploadsUsed } from './gate';
+import type {
+  Axis,
+  EdgeNode,
+  EditLogEntry,
+  PresetName,
+  RibbonLayerMode,
+  RibbonState,
+} from '../engine/types';
+import { bucket, track } from '../lib/analytics';
+import {
+  canExport,
+  canStartNewUpload,
+  getIsPaid,
+  incrementFreeExportsUsed,
+  incrementFreeUploadsUsed,
+  setIsPaid,
+} from './gate';
 
 export type Step = 'upload' | 'edit' | 'export';
+export type RibbonSide = 'primary' | 'secondary';
 export type LaneKey = 'laneA' | 'laneB' | 'laneC' | 'laneD';
 const LANE_KEYS: LaneKey[] = ['laneA', 'laneB', 'laneC', 'laneD'];
 const LANE_FRACS: Record<LaneKey, number> = { laneA: 0, laneB: 0.25, laneC: 0.75, laneD: 1 };
@@ -32,23 +48,38 @@ interface Suggestion {
 interface PixelStretchState {
   step: Step;
   image: HTMLImageElement | null;
+  subjectImage: HTMLImageElement | null;
+  subjectStatus: 'idle' | 'processing' | 'ready' | 'error';
+  subjectProgress: number | null;
+  subjectMessage: string;
   canvasWidth: number;
   canvasHeight: number;
   ribbon: RibbonState;
+  secondaryRibbon: RibbonState | null;
+  ribbonOpacity: number;
+  ribbonLayerMode: RibbonLayerMode;
   suggestion: Suggestion;
   recorder: EditLogRecorder;
   showPaywall: boolean;
+  paywallTrigger: 'upload' | 'export' | null;
+  isPaid: boolean;
 
+  markPaid: () => void;
   loadImageFromFile: (file: File) => Promise<void>;
   setAxis: (axis: Axis) => void;
   setLinePos: (pos: number) => void;
   setBounds: (start: number, end: number) => void;
-  setStretchHandle: (x: number, y: number) => void;
-  updateNodePosition: (lane: LaneKey, id: string, x: number, y: number) => void;
+  setStretchLength: (rawX: number, rawY: number) => void;
+  updateNodePosition: (side: RibbonSide, lane: LaneKey, id: string, x: number, y: number) => void;
   commitInteraction: () => void;
   addCrossSectionAt: (x: number, y: number) => boolean;
   removeLastCrossSection: () => void;
   applyPreset: (name: PresetName) => void;
+  setRibbonOpacity: (opacity: number) => void;
+  setRibbonLayerMode: (mode: RibbonLayerMode) => void;
+  setMirrorStretchLength: (rawX: number, rawY: number) => void;
+  regenerateSubjectCutout: () => Promise<void>;
+  cancelSubjectCutout: () => void;
   goToExport: () => void;
   backToEdit: () => void;
   startOver: () => void;
@@ -94,21 +125,51 @@ const EMPTY_RIBBON: RibbonState = {
   laneD: [],
 };
 
+let subjectJobId = 0;
+let subjectStartTimer: number | null = null;
+
+function clearScheduledSubjectCutout() {
+  if (subjectStartTimer != null) {
+    window.clearTimeout(subjectStartTimer);
+    subjectStartTimer = null;
+  }
+}
+
 export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   step: 'upload',
   image: null,
+  subjectImage: null,
+  subjectStatus: 'idle',
+  subjectProgress: null,
+  subjectMessage: '',
   canvasWidth: 0,
   canvasHeight: 0,
   ribbon: EMPTY_RIBBON,
+  secondaryRibbon: null,
+  ribbonOpacity: 1,
+  ribbonLayerMode: 'behindSubject',
   suggestion: { row: 0.5, column: 0.5 },
   recorder: new EditLogRecorder(),
   showPaywall: false,
+  paywallTrigger: null,
+  isPaid: getIsPaid(),
+
+  markPaid() {
+    setIsPaid(true);
+    set({ isPaid: true });
+  },
 
   async loadImageFromFile(file: File) {
+    track('upload_started', { source: 'file' });
     if (!canStartNewUpload()) {
-      set({ showPaywall: true });
+      track('paywall_viewed', { trigger: 'upload' });
+      set({ showPaywall: true, paywallTrigger: 'upload' });
       return;
     }
+    incrementFreeUploadsUsed();
+
+    subjectJobId += 1;
+    clearScheduledSubjectCutout();
 
     const url = URL.createObjectURL(file);
     const img = await loadImageElement(url);
@@ -117,150 +178,366 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const width = Math.round(img.naturalWidth * scale);
     const height = Math.round(img.naturalHeight * scale);
 
+    track('upload_loaded', {
+      width_bucket: bucket(width, [480, 960, 1600]),
+      height_bucket: bucket(height, [480, 960, 1600]),
+      megapixels_bucket: bucket((img.naturalWidth * img.naturalHeight) / 1_000_000, [2, 8, 20]),
+      file_type: file.type,
+    });
+
     const suggestion = suggestLinePositions(img);
     const axis: Axis = 'row';
     const linePos = suggestion.row;
     const ribbon = buildInitialRibbon(axis, linePos, width, height);
 
-    incrementFreeUploadsUsed();
-
     const recorder = new EditLogRecorder();
-    recorder.start(ribbon);
+    recorder.start(ribbon, null);
 
     set({
       image: img,
+      subjectImage: null,
+      subjectStatus: 'processing',
+      subjectProgress: null,
+      subjectMessage: 'finding subject',
       canvasWidth: width,
       canvasHeight: height,
+      ribbonOpacity: 1,
+      ribbonLayerMode: 'behindSubject',
+      secondaryRibbon: null,
       suggestion,
       ribbon,
       recorder,
       step: 'edit',
     });
+
+    subjectStartTimer = window.setTimeout(() => {
+      subjectStartTimer = null;
+      void get().regenerateSubjectCutout();
+    }, 900);
+  },
+
+  async regenerateSubjectCutout() {
+    clearScheduledSubjectCutout();
+    const jobId = ++subjectJobId;
+    const { image } = get();
+    if (!image) return;
+    set({
+      subjectImage: null,
+      subjectStatus: 'processing',
+      subjectProgress: null,
+      subjectMessage: 'finding subject',
+    });
+    try {
+      await new Promise((resolve) => window.setTimeout(resolve, 40));
+      if (jobId !== subjectJobId) return;
+      const blob = await fetch(image.src).then((r) => r.blob());
+      if (jobId !== subjectJobId) return;
+      const file = new File([blob], 'subject.png', { type: blob.type || 'image/png' });
+      const subjectImage = await createSubjectCutout(file, (progress) => {
+        if (jobId === subjectJobId) {
+          set({ subjectMessage: progress.label, subjectProgress: progress.fraction });
+        }
+      });
+      if (jobId !== subjectJobId) return;
+      set({
+        subjectImage,
+        subjectStatus: 'ready',
+        subjectProgress: 1,
+        subjectMessage: 'subject ready',
+      });
+    } catch (error) {
+      if (jobId !== subjectJobId) return;
+      console.warn('Subject cutout failed', error);
+      set({
+        subjectImage: null,
+        subjectStatus: 'error',
+        subjectProgress: null,
+        subjectMessage: 'subject detection unavailable',
+        ribbonLayerMode: 'front',
+      });
+    }
+  },
+
+  cancelSubjectCutout() {
+    subjectJobId += 1;
+    clearScheduledSubjectCutout();
+    set({
+      subjectImage: null,
+      subjectStatus: 'idle',
+      subjectProgress: null,
+      subjectMessage: 'subject detection cancelled',
+      ribbonLayerMode: 'front',
+    });
   },
 
   setAxis(axis: Axis) {
+    track('axis_selected', { axis });
     const { canvasWidth, canvasHeight, suggestion, recorder } = get();
     const linePos = axis === 'row' ? suggestion.row : suggestion.column;
     const ribbon = buildInitialRibbon(axis, linePos, canvasWidth, canvasHeight);
-    recorder.pushImmediate(ribbon);
-    set({ ribbon });
+    recorder.pushImmediate(ribbon, null);
+    set({ ribbon, secondaryRibbon: null });
+    if (subjectStartTimer != null) {
+      clearScheduledSubjectCutout();
+      set({ subjectMessage: 'detecting after line choice' });
+      subjectStartTimer = window.setTimeout(() => {
+        subjectStartTimer = null;
+        void get().regenerateSubjectCutout();
+      }, 900);
+    }
   },
 
   setLinePos(pos: number) {
-    const { ribbon, canvasWidth, canvasHeight, recorder } = get();
+    const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
     const oldLineCoord = ribbon.linePos * (ribbon.axis === 'row' ? canvasHeight : canvasWidth);
     const newLineCoord = pos * (ribbon.axis === 'row' ? canvasHeight : canvasWidth);
     const delta = newLineCoord - oldLineCoord;
-    const translate = (nodes: EdgeNode[]) =>
-      nodes.map((n) => (ribbon.axis === 'row' ? { ...n, y: n.y + delta } : { ...n, x: n.x + delta }));
-    const next: RibbonState = {
-      ...ribbon,
-      linePos: pos,
-      laneA: translate(ribbon.laneA),
-      laneB: translate(ribbon.laneB),
-      laneC: translate(ribbon.laneC),
-      laneD: translate(ribbon.laneD),
+    const moveRibbon = (state: RibbonState): RibbonState => {
+      const translate = (nodes: EdgeNode[]) =>
+        nodes.map((n) => (state.axis === 'row' ? { ...n, y: n.y + delta } : { ...n, x: n.x + delta }));
+      return {
+        ...state,
+        linePos: pos,
+        laneA: translate(state.laneA),
+        laneB: translate(state.laneB),
+        laneC: translate(state.laneC),
+        laneD: translate(state.laneD),
+      };
     };
-    recorder.push(next);
-    set({ ribbon: next });
+    const next = moveRibbon(ribbon);
+    const nextSecondary = secondaryRibbon ? moveRibbon(secondaryRibbon) : null;
+    recorder.push(next, nextSecondary);
+    set({ ribbon: next, secondaryRibbon: nextSecondary });
   },
 
   setBounds(start: number, end: number) {
-    const { ribbon, canvasWidth, canvasHeight, recorder } = get();
+    const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
     const clampedStart = Math.min(start, end - 0.02);
     const clampedEnd = Math.max(end, start + 0.02);
     const dest = { width: canvasWidth, height: canvasHeight };
-    const oldLine = { axis: ribbon.axis, linePos: ribbon.linePos, boundStart: ribbon.boundStart, boundEnd: ribbon.boundEnd };
-    const newLine = { ...oldLine, boundStart: clampedStart, boundEnd: clampedEnd };
-
-    const next: RibbonState = { ...ribbon, boundStart: clampedStart, boundEnd: clampedEnd };
-    for (const key of LANE_KEYS) {
-      const frac = LANE_FRACS[key];
-      const oldAnchor = pointOnLineAtFrac(oldLine, dest, frac);
-      const newAnchor = pointOnLineAtFrac(newLine, dest, frac);
-      const dx = newAnchor.x - oldAnchor.x;
-      const dy = newAnchor.y - oldAnchor.y;
-      next[key] = ribbon[key].map((n) => ({ ...n, x: n.x + dx, y: n.y + dy }));
-    }
-    recorder.push(next);
-    set({ ribbon: next });
-  },
-
-  setStretchHandle(x: number, y: number) {
-    const { ribbon, recorder } = get();
-    const current = stretchHandlePosition(ribbon);
-    const dx = x - current.x;
-    const dy = y - current.y;
-    const translateFar = (nodes: EdgeNode[]) =>
-      nodes.map((n) => (n.s === 0 ? n : { ...n, x: n.x + dx, y: n.y + dy }));
-    const next: RibbonState = {
-      ...ribbon,
-      laneA: translateFar(ribbon.laneA),
-      laneB: translateFar(ribbon.laneB),
-      laneC: translateFar(ribbon.laneC),
-      laneD: translateFar(ribbon.laneD),
+    const moveRibbon = (state: RibbonState): RibbonState => {
+      const oldLine = { axis: state.axis, linePos: state.linePos, boundStart: state.boundStart, boundEnd: state.boundEnd };
+      const newLine = { ...oldLine, boundStart: clampedStart, boundEnd: clampedEnd };
+      const next: RibbonState = { ...state, boundStart: clampedStart, boundEnd: clampedEnd };
+      for (const key of LANE_KEYS) {
+        const frac = LANE_FRACS[key];
+        const oldAnchor = pointOnLineAtFrac(oldLine, dest, frac);
+        const newAnchor = pointOnLineAtFrac(newLine, dest, frac);
+        const dx = newAnchor.x - oldAnchor.x;
+        const dy = newAnchor.y - oldAnchor.y;
+        next[key] = state[key].map((n) => ({ ...n, x: n.x + dx, y: n.y + dy }));
+      }
+      return next;
     };
-    recorder.push(next);
+    const next = moveRibbon(ribbon);
+    const nextSecondary = secondaryRibbon ? moveRibbon(secondaryRibbon) : null;
+    recorder.push(next, nextSecondary);
+    set({ ribbon: next, secondaryRibbon: nextSecondary });
+  },
+
+  // Screen 1 is deliberately 1D: dragging only changes how far the ribbon
+  // reaches out, strictly perpendicular to the line. Picking a direction
+  // (and independently tapering/twisting) is what the warp screen is for.
+  setStretchLength(rawX: number, rawY: number) {
+    const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
+    const dest = { width: canvasWidth, height: canvasHeight };
+    const lineState = {
+      axis: ribbon.axis,
+      linePos: ribbon.linePos,
+      boundStart: ribbon.boundStart,
+      boundEnd: ribbon.boundEnd,
+    };
+    const mid = pointOnLineAtFrac(lineState, dest, 0.5);
+    const perp = ribbon.axis === 'row' ? { x: 0, y: 1 } : { x: 1, y: 0 };
+    const length = (rawX - mid.x) * perp.x + (rawY - mid.y) * perp.y;
+
+    const next: RibbonState = { ...ribbon };
+    for (const key of LANE_KEYS) {
+      const onLine = pointOnLineAtFrac(lineState, dest, LANE_FRACS[key]);
+      const far = { x: onLine.x + length * perp.x, y: onLine.y + length * perp.y };
+      next[key] = ribbon[key].map((n) => (n.s === 1 ? { ...n, ...far } : n));
+    }
+    recorder.push(next, secondaryRibbon);
     set({ ribbon: next });
   },
 
-  updateNodePosition(lane: LaneKey, id: string, x: number, y: number) {
-    const { ribbon, recorder } = get();
-    const nodes = ribbon[lane].map((n) => (n.id === id ? { ...n, x, y } : n));
-    const next: RibbonState = { ...ribbon, [lane]: nodes };
-    recorder.push(next);
-    set({ ribbon: next });
+  updateNodePosition(side: RibbonSide, lane: LaneKey, id: string, x: number, y: number) {
+    const { ribbon, secondaryRibbon, recorder } = get();
+    const target = side === 'primary' ? ribbon : secondaryRibbon;
+    if (!target) return;
+    const movedNode = target[lane].find((n) => n.id === id);
+    const nodes = target[lane].map((n) => (n.id === id ? { ...n, x, y } : n));
+    const nextTarget: RibbonState = { ...target, [lane]: nodes };
+
+    // Dragging an outer lane's terminus (the basic taper handle) carries the
+    // inner lanes' termini along proportionally, so the end of the ribbon
+    // stays a connected shape instead of the middle lanes being left behind
+    // at their original position. Inner lanes can still be dragged
+    // independently afterward - this just sets a sensible default.
+    if (movedNode && movedNode.s === 1 && (lane === 'laneA' || lane === 'laneD')) {
+      const dx = x - movedNode.x;
+      const dy = y - movedNode.y;
+      const weights = lane === 'laneA' ? { laneB: 0.75, laneC: 0.25 } : { laneB: 0.25, laneC: 0.75 };
+      for (const followKey of ['laneB', 'laneC'] as const) {
+        const w = weights[followKey];
+        nextTarget[followKey] = target[followKey].map((n) =>
+          n.s === 1 ? { ...n, x: n.x + dx * w, y: n.y + dy * w } : n,
+        );
+      }
+    }
+
+    const nextRibbon = side === 'primary' ? nextTarget : ribbon;
+    const nextSecondary = side === 'secondary' ? nextTarget : secondaryRibbon;
+    recorder.push(nextRibbon, nextSecondary);
+    set({ ribbon: nextRibbon, secondaryRibbon: nextSecondary });
   },
 
   commitInteraction() {
-    const { ribbon, recorder } = get();
-    recorder.pushImmediate(ribbon);
+    const { ribbon, secondaryRibbon, recorder } = get();
+    recorder.pushImmediate(ribbon, secondaryRibbon);
   },
 
   addCrossSectionAt(x: number, y: number) {
-    const { ribbon, recorder } = get();
-    if (!isPointInRibbon(ribbon, x, y)) return false;
-    const t = closestTOnRibbon(ribbon, x, y);
+    const { ribbon, secondaryRibbon, recorder } = get();
+    const side: RibbonSide | null = isPointInRibbon(ribbon, x, y)
+      ? 'primary'
+      : secondaryRibbon && isPointInRibbon(secondaryRibbon, x, y)
+        ? 'secondary'
+        : null;
+    if (!side) return false;
+    const target = side === 'primary' ? ribbon : secondaryRibbon!;
+    const t = closestTOnRibbon(target, x, y);
     const groupId = nanoid(6);
-    const next: RibbonState = { ...ribbon };
+    const nextTarget: RibbonState = { ...target };
     for (const key of LANE_KEYS) {
-      const pos = evalEdgeAtS(ribbon[key], t);
-      next[key] = [...ribbon[key], { id: `${groupId}-${key}`, s: t, ...pos }];
+      const pos = evalEdgeAtS(target[key], t);
+      nextTarget[key] = [...target[key], { id: `${groupId}-${key}`, s: t, ...pos }];
     }
-    recorder.pushImmediate(next);
-    set({ ribbon: next });
+    const nextRibbon = side === 'primary' ? nextTarget : ribbon;
+    const nextSecondary = side === 'secondary' ? nextTarget : secondaryRibbon;
+    recorder.pushImmediate(nextRibbon, nextSecondary);
+    set({ ribbon: nextRibbon, secondaryRibbon: nextSecondary });
     return true;
   },
 
   removeLastCrossSection() {
-    const { ribbon, recorder } = get();
-    if (ribbon.laneA.length <= 2) return;
-    const next: RibbonState = { ...ribbon };
+    const { ribbon, secondaryRibbon, recorder } = get();
+    const targetSide: RibbonSide =
+      secondaryRibbon && secondaryRibbon.laneA.length > ribbon.laneA.length ? 'secondary' : 'primary';
+    const target = targetSide === 'primary' ? ribbon : secondaryRibbon;
+    if (!target || target.laneA.length <= 2) return;
+    const nextTarget: RibbonState = { ...target };
     for (const key of LANE_KEYS) {
-      next[key] = ribbon[key].slice(0, -1);
+      nextTarget[key] = target[key].slice(0, -1);
     }
-    recorder.pushImmediate(next);
-    set({ ribbon: next });
+    const nextRibbon = targetSide === 'primary' ? nextTarget : ribbon;
+    const nextSecondary = targetSide === 'secondary' ? nextTarget : secondaryRibbon;
+    recorder.pushImmediate(nextRibbon, nextSecondary);
+    set({ ribbon: nextRibbon, secondaryRibbon: nextSecondary });
   },
 
   applyPreset(name: PresetName) {
-    const { ribbon, canvasWidth, canvasHeight, recorder } = get();
-    const lanes = buildPresetLanes(
-      name,
-      ribbon.axis,
-      ribbon.linePos,
-      ribbon.boundStart,
-      ribbon.boundEnd,
-      canvasWidth,
-      canvasHeight,
+    track('preset_applied', { preset: name });
+    const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
+    const applyTo = (state: RibbonState): RibbonState => {
+      const lineMid = pointOnLineAtFrac(
+        {
+          axis: state.axis,
+          linePos: state.linePos,
+          boundStart: state.boundStart,
+          boundEnd: state.boundEnd,
+        },
+        { width: canvasWidth, height: canvasHeight },
+        0.5,
+      );
+      const farB = evalEdgeAtS(state.laneB, 1);
+      const farC = evalEdgeAtS(state.laneC, 1);
+      const farMid = { x: (farB.x + farC.x) / 2, y: (farB.y + farC.y) / 2 };
+      const stretchVector = { x: farMid.x - lineMid.x, y: farMid.y - lineMid.y };
+      const lanes = buildPresetLanes(
+        name,
+        state.axis,
+        state.linePos,
+        state.boundStart,
+        state.boundEnd,
+        canvasWidth,
+        canvasHeight,
+        stretchVector,
+      );
+      return { ...state, ...lanes };
+    };
+    const next = applyTo(ribbon);
+    const nextSecondary = secondaryRibbon ? applyTo(secondaryRibbon) : null;
+    recorder.pushImmediate(next, nextSecondary);
+    set({ ribbon: next, secondaryRibbon: nextSecondary });
+  },
+
+  setRibbonOpacity(opacity: number) {
+    set({ ribbonOpacity: Math.min(1, Math.max(0.05, opacity)) });
+  },
+
+  setRibbonLayerMode(mode: RibbonLayerMode) {
+    set({ ribbonLayerMode: mode });
+  },
+
+  setMirrorStretchLength(rawX: number, rawY: number) {
+    const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
+    const mid = pointOnLineAtFrac(
+      {
+        axis: ribbon.axis,
+        linePos: ribbon.linePos,
+        boundStart: ribbon.boundStart,
+        boundEnd: ribbon.boundEnd,
+      },
+      { width: canvasWidth, height: canvasHeight },
+      0.5,
     );
-    const next: RibbonState = { ...ribbon, ...lanes };
-    recorder.pushImmediate(next);
-    set({ ribbon: next });
+    const perp = ribbon.axis === 'row' ? { x: 0, y: 1 } : { x: 1, y: 0 };
+    const projected = (rawX - mid.x) * perp.x + (rawY - mid.y) * perp.y;
+    const length = Math.max(0, -projected);
+    if (length <= 1) {
+      recorder.push(ribbon, null);
+      set({ secondaryRibbon: null });
+      return;
+    }
+
+    const lineState = {
+      axis: ribbon.axis,
+      linePos: ribbon.linePos,
+      boundStart: ribbon.boundStart,
+      boundEnd: ribbon.boundEnd,
+    };
+    const base = secondaryRibbon ?? {
+      ...ribbon,
+      ...defaultLanes(
+        ribbon.axis,
+        ribbon.linePos,
+        ribbon.boundStart,
+        ribbon.boundEnd,
+        { x: -length * perp.x, y: -length * perp.y },
+        canvasWidth,
+        canvasHeight,
+      ),
+    };
+    const nextSecondary: RibbonState = { ...base };
+    for (const key of LANE_KEYS) {
+      const onLine = pointOnLineAtFrac(lineState, { width: canvasWidth, height: canvasHeight }, LANE_FRACS[key]);
+      const far = { x: onLine.x - length * perp.x, y: onLine.y - length * perp.y };
+      nextSecondary[key] = base[key].map((n) => (n.s === 1 ? { ...n, ...far } : n));
+    }
+    recorder.push(ribbon, nextSecondary);
+    set({ secondaryRibbon: nextSecondary });
   },
 
   goToExport() {
     get().commitInteraction();
+    track('export_clicked', { type: 'still' });
+    if (!canExport()) {
+      track('paywall_viewed', { trigger: 'export' });
+      set({ showPaywall: true, paywallTrigger: 'export' });
+      return;
+    }
+    incrementFreeExportsUsed();
     set({ step: 'export' });
   },
 
@@ -269,20 +546,35 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   },
 
   startOver() {
+    subjectJobId += 1;
+    clearScheduledSubjectCutout();
     set({
       step: 'upload',
       image: null,
+      subjectImage: null,
+      subjectStatus: 'idle',
+      subjectProgress: null,
+      subjectMessage: '',
       canvasWidth: 0,
       canvasHeight: 0,
       ribbon: EMPTY_RIBBON,
+      secondaryRibbon: null,
+      ribbonOpacity: 1,
+      ribbonLayerMode: 'behindSubject',
     });
   },
 
   dismissPaywall() {
-    set({ showPaywall: false });
+    set({ showPaywall: false, paywallTrigger: null });
   },
 
   getCompressedLog() {
     return compressForReplay(get().recorder.getEntries());
   },
 }));
+
+// Dev-only escape hatch for driving exact state from automated tests; tree-shaken in production.
+if (import.meta.env.DEV) {
+  (window as unknown as { __pixelStretchStore: typeof usePixelStretchStore }).__pixelStretchStore =
+    usePixelStretchStore;
+}

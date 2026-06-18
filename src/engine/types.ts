@@ -34,10 +34,20 @@ export interface RibbonState {
   laneD: EdgeNode[];
 }
 
+export type RibbonLayerMode = 'behindSubject' | 'front';
+
+export interface RenderOptions {
+  ribbonOpacity: number;
+  ribbonLayerMode: RibbonLayerMode;
+  subjectImage?: HTMLImageElement | null;
+  secondaryRibbon?: RibbonState | null;
+}
+
 export interface EditLogEntry {
   /** ms since editing session started */
   t: number;
   state: RibbonState;
+  secondaryState?: RibbonState | null;
 }
 
 export type PresetName = 'snap' | 'swoosh' | 'wave' | 'spiral';

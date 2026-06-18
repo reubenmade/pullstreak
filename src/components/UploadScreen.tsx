@@ -36,10 +36,23 @@ export function UploadScreen() {
         playsInline
       />
       <div className="upload-scrim" />
+      <div className="top-chrome" aria-hidden="true">
+        <span className="status-time">9:41</span>
+        <span className="brand-mark">STRETCH</span>
+        <span className="status-icons">▮▮▮ ▱</span>
+      </div>
+      <div className="upload-free-pill" aria-hidden="true">
+        <span>2 photos free</span>
+        <i />
+        <span>$1 unlimited</span>
+      </div>
+      <div className="upload-sample-label">▦ SAMPLE PHOTO</div>
 
       <div className="upload-content">
-        <h1 className="upload-title">Pixel Stretch</h1>
-        <p className="upload-subtitle">Turn any photo into the viral stretch &amp; warp effect</p>
+        <h1 className="upload-title">
+          Stretch any photo into a <span>viral ribbon.</span>
+        </h1>
+        <p className="upload-subtitle">The pixel-stretch trend, in seconds, right on your phone.</p>
 
         <button
           className={`upload-cta ${dragging ? 'dragging' : ''}`}
@@ -48,13 +61,20 @@ export function UploadScreen() {
           <span className="upload-cta-icon">+</span>
           <span>Upload a Photo</span>
         </button>
+        <div className="upload-actions" aria-hidden="true">
+          <div className="upload-mini-action">Camera</div>
+          <div className="upload-mini-action">Library</div>
+        </div>
 
         <input
           ref={inputRef}
           type="file"
           accept="image/*"
           className="visually-hidden"
-          onChange={(e) => handleFiles(e.target.files)}
+          onChange={(e) => {
+            handleFiles(e.currentTarget.files);
+            e.currentTarget.value = '';
+          }}
         />
       </div>
     </div>
