@@ -17,13 +17,13 @@ To ship a change: edit code/migrations/functions locally, commit, push to `main`
 
 Repo: `github.com/iamareuben/pullstreak` (private). Secrets (Supabase access token, Cloudflare API token/account ID, Vite build-time keys) live in GitHub Actions repo secrets, not in the repo.
 
-Live: `https://pullstreak.pages.dev`
+Live: `https://pullstreak.xyz` (also reachable at `https://pullstreak.pages.dev`)
 
 ## Stack
 
 - Frontend: Vite + React + Zustand, deployed as a static SPA to Cloudflare Pages
 - Backend: Supabase (Postgres + Edge Functions only — no Supabase Auth; see below)
-- Payments: Stripe Checkout, test/sandbox mode currently
+- Payments: Stripe Checkout, live mode
 - Analytics: PostHog, session replay disabled by default
 
 ## Entitlement model
@@ -32,7 +32,6 @@ No accounts. Free tier is 2 uploads + 2 exports tracked client-side in `localSto
 
 ## Known follow-ups (not yet done)
 
-- Live-mode Stripe (currently test/sandbox — product/price/webhook need recreating in live mode before real charges)
 - Sentry / error monitoring
 - Remote-config kill switches (video export, etc.)
 - Real iOS Safari / Android Chrome device testing
