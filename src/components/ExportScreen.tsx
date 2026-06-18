@@ -10,6 +10,12 @@ function extensionFor(mime: string) {
   return 'webm';
 }
 
+function isMobileDevice() {
+  const nav = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+  if (nav.userAgentData?.mobile !== undefined) return nav.userAgentData.mobile;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
 export function ExportScreen() {
   const image = usePixelStretchStore((s) => s.image);
   const subjectImage = usePixelStretchStore((s) => s.subjectImage);
@@ -92,16 +98,18 @@ export function ExportScreen() {
   // not Camera Roll - there's no web API that writes to Photos directly.
   // The only way to reach the "Save Image"/"Save Video" Camera Roll option
   // is the native share sheet via the Web Share API with a file attached,
-  // so that's tried first everywhere it's supported (mainly iOS/Android);
-  // desktop browsers without share support just fall back to a download,
-  // which is already the expected destination (Downloads) there.
+  // so that's tried first on mobile. Desktop always goes straight to a
+  // download (Downloads is the expected destination there) - some desktop
+  // browsers now support navigator.share too, so we gate on device type
+  // rather than feature support to avoid surprising desktop users with an
+  // OS share sheet.
   async function saveAsset(blob: Blob, filename: string, assetType: 'photo' | 'video') {
     const file = new File([blob], filename, { type: blob.type });
     const nav = navigator as Navigator & {
       canShare?: (data: { files: File[] }) => boolean;
       share?: (data: { files?: File[]; text?: string }) => Promise<void>;
     };
-    const canUseShare = Boolean(nav.canShare?.({ files: [file] }) && nav.share);
+    const canUseShare = isMobileDevice() && Boolean(nav.canShare?.({ files: [file] }) && nav.share);
     if (canUseShare) {
       try {
         await nav.share!({ files: [file], text: SHARE_CAPTION });
