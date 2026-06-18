@@ -43,6 +43,14 @@ const MORPH_RADIUS_ITERATIONS = 3;
 const MORPH_CLOSE_ITERATIONS = 1; // fills small interior holes/punctures (e.g. reflections)
 const EDGE_BLUR_RADIUS = 2;
 
+function isLikelyMobileSafariWorker(): boolean {
+  const ua = self.navigator?.userAgent ?? '';
+  const isAppleMobile = /iPhone|iPad|iPod/i.test(ua);
+  const isWebKit = /WebKit/i.test(ua);
+  const isOtherBrowserShell = /CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
+  return isAppleMobile && isWebKit && !isOtherBrowserShell;
+}
+
 function erode(mask: Uint8Array, width: number, height: number): Uint8Array {
   const out = new Uint8Array(width * height);
   for (let y = 0; y < height; y++) {
@@ -196,6 +204,12 @@ function buildCleanSilhouette(imageData: ImageData): void {
 }
 
 async function cleanMask(maskBlob: Blob): Promise<Blob> {
+  if (isLikelyMobileSafariWorker()) {
+    // iPhone/iPad Safari is much more likely to kill the tab during the extra
+    // post-processing pass than during the model inference itself. Falling
+    // back to the raw mask there trades some edge cleanup for stability.
+    return maskBlob;
+  }
   const bitmap = await createImageBitmap(maskBlob);
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
   const ctx = canvas.getContext('2d');
