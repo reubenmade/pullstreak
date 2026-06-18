@@ -143,6 +143,46 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+// Working canvas is always portrait 9:16 (matches the export format), so any
+// upload that isn't already that ratio gets a center crop here, up front -
+// every downstream consumer (renderFrame, subjectCutout, export) just trusts
+// canvasWidth/canvasHeight match the image it's holding.
+const CANVAS_ASPECT = 9 / 16;
+
+function cropToCanvasAspect(img: HTMLImageElement): Promise<HTMLImageElement> {
+  const naturalAspect = img.naturalWidth / img.naturalHeight;
+  if (Math.abs(naturalAspect - CANVAS_ASPECT) < 1e-6) return Promise.resolve(img);
+
+  let sx = 0;
+  let sy = 0;
+  let sw = img.naturalWidth;
+  let sh = img.naturalHeight;
+  if (naturalAspect > CANVAS_ASPECT) {
+    sw = Math.round(img.naturalHeight * CANVAS_ASPECT);
+    sx = Math.round((img.naturalWidth - sw) / 2);
+  } else {
+    sh = Math.round(img.naturalWidth / CANVAS_ASPECT);
+    sy = Math.round((img.naturalHeight - sh) / 2);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = sw;
+  canvas.height = sh;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return Promise.resolve(img);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        reject(new Error('crop failed'));
+        return;
+      }
+      loadImageElement(URL.createObjectURL(blob)).then(resolve, reject);
+    }, 'image/png');
+  });
+}
+
 const DEFAULT_CUSTOM_START = { x: DEFAULT_BOUND_START, y: 0.5 };
 const DEFAULT_CUSTOM_END = { x: DEFAULT_BOUND_END, y: 0.5 };
 
@@ -308,7 +348,8 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     clearScheduledSubjectCutout();
 
     const url = URL.createObjectURL(file);
-    const img = await loadImageElement(url);
+    const rawImg = await loadImageElement(url);
+    const img = await cropToCanvasAspect(rawImg);
 
     const scale = Math.min(1, MAX_WORKING_DIMENSION / Math.max(img.naturalWidth, img.naturalHeight));
     const width = Math.round(img.naturalWidth * scale);
@@ -683,9 +724,14 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const mid = pointOnLineAtFrac(ribbon, dest, 0.5);
     const perp =
       ribbon.axis === 'row' ? { x: 0, y: 1 } : ribbon.axis === 'column' ? { x: 1, y: 0 } : perpDirection(ribbon, dest);
-    const projected = (rawX - mid.x) * perp.x + (rawY - mid.y) * perp.y;
-    const length = Math.max(0, -projected);
-    if (length <= 1) {
+    // Signed, like setStretchLength's - the mirror handle used to only
+    // accept drags in the direction opposite the primary's default, which
+    // meant once the primary got pulled across the line to the far side,
+    // the mirror couldn't be pulled out into the side the primary had
+    // vacated. Letting it go either way keeps the two handles independent
+    // regardless of which side either one currently sits on.
+    const length = (rawX - mid.x) * perp.x + (rawY - mid.y) * perp.y;
+    if (Math.abs(length) <= 1) {
       recorder.push(ribbon, null);
       set({ secondaryRibbon: null });
       return;
@@ -694,12 +740,12 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const lineState = ribbon;
     const base = secondaryRibbon ?? {
       ...ribbon,
-      ...defaultLanes(ribbon, { x: -length * perp.x, y: -length * perp.y }, canvasWidth, canvasHeight),
+      ...defaultLanes(ribbon, { x: length * perp.x, y: length * perp.y }, canvasWidth, canvasHeight),
     };
     const nextSecondary: RibbonState = { ...base };
     for (const key of LANE_KEYS) {
       const onLine = pointOnLineAtFrac(lineState, { width: canvasWidth, height: canvasHeight }, LANE_FRACS[key]);
-      const far = { x: onLine.x - length * perp.x, y: onLine.y - length * perp.y };
+      const far = { x: onLine.x + length * perp.x, y: onLine.y + length * perp.y };
       nextSecondary[key] = base[key].map((n) => (n.s === 1 ? { ...n, ...far } : n));
     }
     recorder.push(ribbon, nextSecondary);

@@ -1,5 +1,12 @@
 import { useEffect, useRef } from 'react';
-import { distToSegment, evalEdgeAtS, pointOnLineAtFrac, renderFrame, stretchHandlePosition } from '../engine/ribbon';
+import {
+  defaultStretchVector,
+  distToSegment,
+  evalEdgeAtS,
+  pointOnLineAtFrac,
+  renderFrame,
+  stretchHandlePosition,
+} from '../engine/ribbon';
 import type { EdgeNode, RibbonState } from '../engine/types';
 import { track } from '../lib/analytics';
 import { usePixelStretchStore, type LaneKey, type RibbonSide } from '../state/store';
@@ -224,14 +231,24 @@ function drawOverlay(
     // how far the ribbon reaches, no direction/taper until the warp screen
     const lineMid = pointOnLineAtFrac(ribbon, { width, height }, 0.5);
     const stretchPt = stretchHandlePosition(ribbon);
-    const mirrorPt = secondaryRibbon ? stretchHandlePosition(secondaryRibbon) : null;
+    // Before a secondary ribbon exists there's nothing real to grab yet, but
+    // the handle still needs a default spot to start a drag from. This uses
+    // the same fixed default offset the primary handle starts at (mirrored
+    // to the opposite side of the line) rather than tracking the primary
+    // handle's actual current length - the two are meant to be independently
+    // draggable, so pulling one shouldn't visually drag the other's resting
+    // position around. Placing it exactly on the line itself (the old
+    // behavior) caused a different bug: it became a dead zone that ate
+    // clicks meant for dragging the whole line.
+    const defaultOffset = defaultStretchVector(ribbon, width, height);
+    const mirrorPt = secondaryRibbon
+      ? stretchHandlePosition(secondaryRibbon)
+      : { x: lineMid.x - defaultOffset.x, y: lineMid.y - defaultOffset.y };
     ctx.beginPath();
     ctx.moveTo(lineMid.x, lineMid.y);
     ctx.lineTo(stretchPt.x, stretchPt.y);
-    if (mirrorPt) {
-      ctx.moveTo(lineMid.x, lineMid.y);
-      ctx.lineTo(mirrorPt.x, mirrorPt.y);
-    }
+    ctx.moveTo(lineMid.x, lineMid.y);
+    ctx.lineTo(mirrorPt.x, mirrorPt.y);
     ctx.strokeStyle = 'rgba(255,59,107,0.6)';
     ctx.lineWidth = 2;
     ctx.stroke();
@@ -239,13 +256,8 @@ function drawOverlay(
     const mirrorLabel = ribbon.axis === 'row' ? '↑' : ribbon.axis === 'column' ? '←' : '⤢';
     const stretchHandles: [{ x: number; y: number }, string, string][] = [
       [stretchPt, 'stretch-primary', stretchLabel],
+      [mirrorPt, 'stretch-mirror', mirrorLabel],
     ];
-    // Without a mirrored ribbon, this handle would sit exactly on the line's
-    // own midpoint - drawing it there (and letting it win hit-testing) made
-    // that one spot a dead zone that ate clicks meant for the line itself.
-    if (mirrorPt) {
-      stretchHandles.push([mirrorPt, 'stretch-mirror', mirrorLabel]);
-    }
     for (const [pt, id, label] of stretchHandles) {
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, draggingId === id ? 16 : 13, 0, Math.PI * 2);
@@ -402,15 +414,17 @@ export function EditorCanvas({ phase }: Props) {
 
   function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | null {
     const radius = linePointRadius();
+    const dest = { width: canvasWidth, height: canvasHeight };
+    const lineMid = pointOnLineAtFrac(ribbon, dest, 0.5);
     const stretchPt = stretchHandlePosition(ribbon);
     if (Math.hypot(stretchPt.x - x, stretchPt.y - y) <= radius) return 'stretch-primary';
-    // Without a mirrored ribbon there's no real mirror handle to grab - it
-    // would otherwise default to the line's own midpoint and swallow clicks
-    // meant for the line itself.
-    if (secondaryRibbon) {
-      const mirrorPt = stretchHandlePosition(secondaryRibbon);
-      if (Math.hypot(mirrorPt.x - x, mirrorPt.y - y) <= radius) return 'stretch-mirror';
-    }
+    // Mirrors drawOverlay's default mirror-handle position when no secondary
+    // ribbon exists yet, so there's always something to grab to start one.
+    const defaultOffset = defaultStretchVector(ribbon, canvasWidth, canvasHeight);
+    const mirrorPt = secondaryRibbon
+      ? stretchHandlePosition(secondaryRibbon)
+      : { x: lineMid.x - defaultOffset.x, y: lineMid.y - defaultOffset.y };
+    if (Math.hypot(mirrorPt.x - x, mirrorPt.y - y) <= radius) return 'stretch-mirror';
     const startPt = evalEdgeAtS(ribbon.laneA, 0);
     const endPt = evalEdgeAtS(ribbon.laneD, 0);
     if (Math.hypot(startPt.x - x, startPt.y - y) <= radius) return 'bound-start';

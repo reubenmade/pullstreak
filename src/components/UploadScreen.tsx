@@ -29,14 +29,9 @@ export function UploadScreen() {
         handleFiles(e.dataTransfer.files);
       }}
     >
-      <video
-        className="upload-bg-video"
-        src="/example.mp4"
-        autoPlay
-        muted
-        loop
-        playsInline
-      />
+      <div className="upload-bg-photo" aria-hidden="true">
+        <div className="upload-bg-sun" />
+      </div>
       <div className="upload-scrim" />
       <div className="upload-wipe-layer" aria-hidden="true">
         <svg
