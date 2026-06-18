@@ -18,6 +18,11 @@ interface Handle {
   draggable: boolean;
 }
 
+function displayScale(canvas: HTMLCanvasElement, width: number, height: number) {
+  const rect = canvas.getBoundingClientRect();
+  return Math.min(rect.width / width, rect.height / height) || 1;
+}
+
 function clientToCanvasCoords(
   e: { clientX: number; clientY: number },
   canvas: HTMLCanvasElement,
@@ -25,7 +30,7 @@ function clientToCanvasCoords(
   height: number,
 ) {
   const rect = canvas.getBoundingClientRect();
-  const scale = Math.min(rect.width / width, rect.height / height);
+  const scale = displayScale(canvas, width, height);
   const contentWidth = width * scale;
   const contentHeight = height * scale;
   const offsetX = (rect.width - contentWidth) / 2;
@@ -34,6 +39,14 @@ function clientToCanvasCoords(
   const y = (e.clientY - rect.top - offsetY) / scale;
   return { x, y };
 }
+
+// Touch targets are sized in displayed CSS pixels (roughly Apple/Material's
+// ~44px minimum), then converted to canvas-space units via the current
+// display scale. Sizing this off canvasWidth/canvasHeight instead (the
+// internal working resolution, up to 1600px) made targets shrink well below
+// any usable size once a high-res photo got scaled down to fit a phone
+// screen.
+const TOUCH_TARGET_CSS_PX = 28;
 
 function getHandles(ribbon: RibbonState, side: RibbonSide): Handle[] {
   const handles: Handle[] = [];
@@ -50,6 +63,38 @@ function getHandles(ribbon: RibbonState, side: RibbonSide): Handle[] {
     if (n.s !== 0) handles.push({ side, lane: 'laneC', id: n.id, x: n.x, y: n.y, draggable: true });
   }
   return handles;
+}
+
+interface Rung {
+  side: RibbonSide;
+  groupId: string;
+  pts: { x: number; y: number }[];
+}
+
+const RUNG_LANE_ORDER: LaneKey[] = ['laneA', 'laneB', 'laneC', 'laneD'];
+
+function getGroupRungs(ribbon: RibbonState, side: RibbonSide): Rung[] {
+  const groupIds = new Set<string>();
+  for (const n of ribbon.laneA) if (n.groupId) groupIds.add(n.groupId);
+  const rungs: Rung[] = [];
+  for (const groupId of groupIds) {
+    const pts: { x: number; y: number }[] = [];
+    for (const key of RUNG_LANE_ORDER) {
+      const node = ribbon[key].find((n) => n.groupId === groupId);
+      if (!node) break;
+      pts.push({ x: node.x, y: node.y });
+    }
+    if (pts.length === RUNG_LANE_ORDER.length) rungs.push({ side, groupId, pts });
+  }
+  return rungs;
+}
+
+function distToSegment(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq)) : 0;
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
 function drawCurve(ctx: CanvasRenderingContext2D, nodes: EdgeNode[], style: string, width: number) {
@@ -162,6 +207,20 @@ function drawOverlay(
     drawCurve(ctx, ribbon.laneC, 'rgba(255,255,255,0.2)', 1);
     drawCurve(ctx, ribbon.laneD, 'rgba(255,255,255,0.7)', 1.5);
 
+    const rungs = [
+      ...(secondaryRibbon ? getGroupRungs(secondaryRibbon, 'secondary') : []),
+      ...getGroupRungs(ribbon, 'primary'),
+    ];
+    for (const rung of rungs) {
+      const isDragging = draggingId === `rung:${rung.side}:${rung.groupId}`;
+      ctx.beginPath();
+      ctx.moveTo(rung.pts[0].x, rung.pts[0].y);
+      for (let i = 1; i < rung.pts.length; i++) ctx.lineTo(rung.pts[i].x, rung.pts[i].y);
+      ctx.strokeStyle = isDragging ? 'rgba(255,210,59,0.9)' : 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = isDragging ? 3 : 2;
+      ctx.stroke();
+    }
+
     const handles = [
       ...(secondaryRibbon ? getHandles(secondaryRibbon, 'secondary') : []),
       ...getHandles(ribbon, 'primary'),
@@ -192,6 +251,10 @@ export function EditorCanvas({ phase }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const draggingRef = useRef<string | null>(null);
   const draggingLaneRef = useRef<LaneKey | null>(null);
+  const draggingGroupRef = useRef<{ side: RibbonSide; groupId: string } | null>(null);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
+  const rafIdRef = useRef<number | null>(null);
 
   const image = usePixelStretchStore((s) => s.image);
   const subjectImage = usePixelStretchStore((s) => s.subjectImage);
@@ -207,6 +270,8 @@ export function EditorCanvas({ phase }: Props) {
   const setMirrorStretchLength = usePixelStretchStore((s) => s.setMirrorStretchLength);
   const updateNodePosition = usePixelStretchStore((s) => s.updateNodePosition);
   const addCrossSectionAt = usePixelStretchStore((s) => s.addCrossSectionAt);
+  const moveCrossSectionGroup = usePixelStretchStore((s) => s.moveCrossSectionGroup);
+  const removeCrossSectionGroup = usePixelStretchStore((s) => s.removeCrossSectionGroup);
   const commitInteraction = usePixelStretchStore((s) => s.commitInteraction);
 
   useEffect(() => {
@@ -223,8 +288,20 @@ export function EditorCanvas({ phase }: Props) {
     drawOverlay(ctx, ribbon, secondaryRibbon, canvasWidth, canvasHeight, phase, draggingRef.current);
   }, [image, ribbon, secondaryRibbon, canvasWidth, canvasHeight, phase, ribbonOpacity, ribbonLayerMode, subjectImage]);
 
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current != null) cancelAnimationFrame(rafIdRef.current);
+    };
+  }, []);
+
+  function hitRadius(): number {
+    const canvas = canvasRef.current;
+    const scale = canvas ? displayScale(canvas, canvasWidth, canvasHeight) : 1;
+    return Math.max(20, TOUCH_TARGET_CSS_PX / scale);
+  }
+
   function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | null {
-    const radius = Math.max(20, Math.min(canvasWidth, canvasHeight) * 0.045);
+    const radius = hitRadius();
     const stretchPt = stretchHandlePosition(ribbon);
     const lineMid = pointOnLineAtFrac(
       { axis: ribbon.axis, linePos: ribbon.linePos, boundStart: ribbon.boundStart, boundEnd: ribbon.boundEnd },
@@ -242,7 +319,7 @@ export function EditorCanvas({ phase }: Props) {
   }
 
   function findNearestHandle(x: number, y: number): { side: RibbonSide; lane: LaneKey; id: string } | null {
-    const radius = Math.max(20, Math.min(canvasWidth, canvasHeight) * 0.045);
+    const radius = hitRadius();
     let best: { side: RibbonSide; lane: LaneKey; id: string; dist: number } | null = null;
     const handles = [
       ...(secondaryRibbon ? getHandles(secondaryRibbon, 'secondary') : []),
@@ -254,6 +331,22 @@ export function EditorCanvas({ phase }: Props) {
       if (dist <= radius && (!best || dist < best.dist)) best = { side: h.side, lane: h.lane, id: h.id, dist };
     }
     return best;
+  }
+
+  function findRungHit(x: number, y: number): { side: RibbonSide; groupId: string } | null {
+    const radius = hitRadius();
+    const rungs = [
+      ...(secondaryRibbon ? getGroupRungs(secondaryRibbon, 'secondary') : []),
+      ...getGroupRungs(ribbon, 'primary'),
+    ];
+    for (const rung of rungs) {
+      for (let i = 0; i < rung.pts.length - 1; i++) {
+        const a = rung.pts[i];
+        const b = rung.pts[i + 1];
+        if (distToSegment(x, y, a.x, a.y, b.x, b.y) <= radius) return { side: rung.side, groupId: rung.groupId };
+      }
+    }
+    return null;
   }
 
   function moveBoundHandle(handle: 'bound-start' | 'bound-end', x: number, y: number) {
@@ -292,16 +385,19 @@ export function EditorCanvas({ phase }: Props) {
         draggingLaneRef.current = hit.lane;
         updateNodePosition(hit.side, hit.lane, hit.id, x, y);
       } else {
-        addCrossSectionAt(x, y);
+        const rungHit = findRungHit(x, y);
+        if (rungHit) {
+          draggingRef.current = `rung:${rungHit.side}:${rungHit.groupId}`;
+          draggingGroupRef.current = rungHit;
+          lastPointRef.current = { x, y };
+        } else {
+          addCrossSectionAt(x, y);
+        }
       }
     }
   }
 
-  function handlePointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
-    const canvas = canvasRef.current;
-    if (!canvas || !draggingRef.current) return;
-    const { x, y } = clientToCanvasCoords(e, canvas, canvasWidth, canvasHeight);
-
+  function applyMove(x: number, y: number) {
     if (phase === 'line') {
       if (draggingRef.current === 'stretch-primary') {
         setStretchLength(x, y);
@@ -313,16 +409,66 @@ export function EditorCanvas({ phase }: Props) {
         const pos = ribbon.axis === 'row' ? y / canvasHeight : x / canvasWidth;
         setLinePos(Math.min(1, Math.max(0, pos)));
       }
+    } else if (draggingGroupRef.current) {
+      const last = lastPointRef.current ?? { x, y };
+      moveCrossSectionGroup(draggingGroupRef.current.side, draggingGroupRef.current.groupId, x - last.x, y - last.y);
+      lastPointRef.current = { x, y };
     } else if (draggingLaneRef.current) {
-      const [side, id] = draggingRef.current.split(':') as [RibbonSide, string];
+      const [side, id] = draggingRef.current!.split(':') as [RibbonSide, string];
       updateNodePosition(side, draggingLaneRef.current, id, x, y);
     }
   }
 
+  function handleDoubleClick(e: React.MouseEvent<HTMLCanvasElement>) {
+    if (phase !== 'shape') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const { x, y } = clientToCanvasCoords(e, canvas, canvasWidth, canvasHeight);
+    const hit = findNearestHandle(x, y);
+    if (!hit) return;
+    const target = hit.side === 'primary' ? ribbon : secondaryRibbon;
+    const node = target?.[hit.lane].find((n) => n.id === hit.id);
+    if (node?.groupId) removeCrossSectionGroup(hit.side, node.groupId);
+  }
+
+  // Native pointermove can fire faster than the display can actually paint
+  // (especially the heavy ribbon-mesh redraw). Coalescing to one store
+  // update per animation frame means a burst of events between two paints
+  // collapses into the single most-recent position instead of recomputing
+  // and redrawing the ribbon once per event.
+  function flushPendingMove() {
+    if (rafIdRef.current != null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    const pending = pendingMoveRef.current;
+    if (pending) {
+      pendingMoveRef.current = null;
+      applyMove(pending.x, pending.y);
+    }
+  }
+
+  function handlePointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
+    const canvas = canvasRef.current;
+    if (!canvas || !draggingRef.current) return;
+    pendingMoveRef.current = clientToCanvasCoords(e, canvas, canvasWidth, canvasHeight);
+    if (rafIdRef.current == null) {
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        const pending = pendingMoveRef.current;
+        pendingMoveRef.current = null;
+        if (pending) applyMove(pending.x, pending.y);
+      });
+    }
+  }
+
   function handlePointerUp() {
+    flushPendingMove();
     if (draggingRef.current) commitInteraction();
     draggingRef.current = null;
     draggingLaneRef.current = null;
+    draggingGroupRef.current = null;
+    lastPointRef.current = null;
   }
 
   return (
@@ -336,6 +482,7 @@ export function EditorCanvas({ phase }: Props) {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onDoubleClick={handleDoubleClick}
       />
     </div>
   );

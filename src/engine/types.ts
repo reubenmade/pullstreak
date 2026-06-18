@@ -10,6 +10,8 @@ export interface EdgeNode {
   s: number;
   x: number;
   y: number;
+  /** Set on nodes inserted together by a cross-section click; shared by the matching node in each of the 4 lanes so the rung can be dragged/deleted as a unit. */
+  groupId?: string;
 }
 
 export interface RibbonState {

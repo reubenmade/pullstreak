@@ -235,6 +235,16 @@ const BAND_KEYS: Array<[LaneKey, LaneKey, number, number]> = [
 // smoothly a curved lane is approximated, so a fixed count is enough.
 const T_STEPS = 180;
 
+// A lane with only its s=0/s=1 endpoints is a straight Catmull-Rom segment -
+// subdividing it into T_STEPS quads produces pixel-identical output to a
+// single quad, just 180x slower. This is the common case while picking the
+// line (step 1) and right after starting step 2, before any cross-section
+// has been dragged into a curve, so it's worth special-casing for that
+// interactive redraw-on-every-pointermove path.
+function stepsFor(leftTable: ArcTable, rightTable: ArcTable): number {
+  return leftTable.nodes.length <= 2 && rightTable.nodes.length <= 2 ? 1 : T_STEPS;
+}
+
 function drawBand(
   ctx: CanvasRenderingContext2D,
   strip: HTMLCanvasElement,
@@ -252,10 +262,11 @@ function drawBand(
   // range slightly past its nominal step makes neighbors genuinely overlap
   // - since color is constant along T, the redundant overdraw is invisible,
   // but it reliably closes the seam where dilation alone didn't.
-  const overlap = 1.2 / T_STEPS;
-  for (let i = 0; i < T_STEPS; i++) {
-    const t0 = Math.max(0, i / T_STEPS - overlap);
-    const t1 = Math.min(1, (i + 1) / T_STEPS + overlap);
+  const steps = stepsFor(leftTable, rightTable);
+  const overlap = steps === 1 ? 0 : 1.2 / steps;
+  for (let i = 0; i < steps; i++) {
+    const t0 = Math.max(0, i / steps - overlap);
+    const t1 = Math.min(1, (i + 1) / steps + overlap);
     const left0 = evalArc(leftTable, t0);
     const left1 = evalArc(leftTable, t1);
     const right0 = evalArc(rightTable, t0);

@@ -97,7 +97,7 @@ export function ExportScreen() {
         <button className="icon-btn" onClick={backToEdit} aria-label="Back to editor">
           ‹
         </button>
-        <span className="editor-step-label">STRETCH</span>
+        <span className="editor-step-label">PULLSTREAK</span>
         <span className="editor-topbar-spacer" />
       </div>
 

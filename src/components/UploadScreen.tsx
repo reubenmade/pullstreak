@@ -37,14 +37,13 @@ export function UploadScreen() {
       />
       <div className="upload-scrim" />
       <div className="top-chrome" aria-hidden="true">
-        <span className="status-time">9:41</span>
-        <span className="brand-mark">STRETCH</span>
+        <span className="brand-mark">PULLSTREAK</span>
         <span className="status-icons">▮▮▮ ▱</span>
       </div>
       <div className="upload-free-pill" aria-hidden="true">
         <span>2 photos free</span>
         <i />
-        <span>$1 unlimited</span>
+        <span>$2 unlimited</span>
       </div>
       <div className="upload-sample-label">▦ SAMPLE PHOTO</div>
 

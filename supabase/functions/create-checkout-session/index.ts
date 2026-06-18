@@ -3,7 +3,7 @@
 // client-generated device id plus the email Stripe Checkout always
 // collects. Stripe secret key never touches the client.
 import Stripe from 'npm:stripe@^17';
-import { corsHeaders } from '../_shared/cors.ts';
+import { corsHeadersFor } from '../_shared/cors.ts';
 
 const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY')!, {
   apiVersion: '2025-09-30.clover',
@@ -14,6 +14,7 @@ const SUCCESS_URL = Deno.env.get('CHECKOUT_SUCCESS_URL')!;
 const CANCEL_URL = Deno.env.get('CHECKOUT_CANCEL_URL')!;
 
 Deno.serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }

@@ -3,6 +3,7 @@ import { EditorScreen } from './components/EditorScreen';
 import { ExportScreen } from './components/ExportScreen';
 import { PaywallModal } from './components/PaywallModal';
 import { UploadScreen } from './components/UploadScreen';
+import { preloadSubjectModel } from './engine/subjectCutout';
 import { initAnalytics, track } from './lib/analytics';
 import { supabase } from './lib/supabase';
 import { setSavedEmail } from './state/gate';
@@ -17,6 +18,7 @@ function App() {
   useEffect(() => {
     initAnalytics();
     track('landing_viewed', { referrer: document.referrer, viewport: `${window.innerWidth}x${window.innerHeight}` });
+    preloadSubjectModel();
 
     const params = new URLSearchParams(window.location.search);
     const checkoutResult = params.get('checkout');

@@ -86,10 +86,6 @@ button {
   font-weight: 700;
 }
 
-.status-time {
-  letter-spacing: 0.02em;
-}
-
 .status-icons {
   display: inline-flex;
   gap: 4px;

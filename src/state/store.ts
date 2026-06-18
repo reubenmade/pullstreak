@@ -4,6 +4,7 @@ import { EditLogRecorder, compressForReplay } from '../engine/editLog';
 import { suggestLinePositions } from '../engine/lineSuggestion';
 import { buildPresetLanes } from '../engine/presets';
 import { createSubjectCutout } from '../engine/subjectCutout';
+import { computeSubjectAxisBounds } from '../engine/subjectBounds';
 import {
   closestTOnRibbon,
   defaultLanes,
@@ -56,6 +57,8 @@ interface PixelStretchState {
   canvasHeight: number;
   ribbon: RibbonState;
   secondaryRibbon: RibbonState | null;
+  /** True once the user has dragged a bound handle themselves - stops the subject auto-fit from overriding their choice. */
+  userAdjustedBounds: boolean;
   ribbonOpacity: number;
   ribbonLayerMode: RibbonLayerMode;
   suggestion: Suggestion;
@@ -74,6 +77,8 @@ interface PixelStretchState {
   commitInteraction: () => void;
   addCrossSectionAt: (x: number, y: number) => boolean;
   removeLastCrossSection: () => void;
+  moveCrossSectionGroup: (side: RibbonSide, groupId: string, dx: number, dy: number) => void;
+  removeCrossSectionGroup: (side: RibbonSide, groupId: string) => void;
   applyPreset: (name: PresetName) => void;
   setRibbonOpacity: (opacity: number) => void;
   setRibbonLayerMode: (mode: RibbonLayerMode) => void;
@@ -114,6 +119,39 @@ function buildInitialRibbon(
   };
 }
 
+function ribbonWithBounds(
+  state: RibbonState,
+  dest: { width: number; height: number },
+  start: number,
+  end: number,
+): RibbonState {
+  const oldLine = { axis: state.axis, linePos: state.linePos, boundStart: state.boundStart, boundEnd: state.boundEnd };
+  const newLine = { ...oldLine, boundStart: start, boundEnd: end };
+  const next: RibbonState = { ...state, boundStart: start, boundEnd: end };
+  for (const key of LANE_KEYS) {
+    const frac = LANE_FRACS[key];
+    const oldAnchor = pointOnLineAtFrac(oldLine, dest, frac);
+    const newAnchor = pointOnLineAtFrac(newLine, dest, frac);
+    const dx = newAnchor.x - oldAnchor.x;
+    const dy = newAnchor.y - oldAnchor.y;
+    next[key] = state[key].map((n) => ({ ...n, x: n.x + dx, y: n.y + dy }));
+  }
+  return next;
+}
+
+/** Once the subject cutout is ready, default the sampled segment to the subject's own extent - unless the user already dragged the bound handles themselves. */
+function autoFitBoundsToSubject(get: () => PixelStretchState, set: (partial: Partial<PixelStretchState>) => void) {
+  const { userAdjustedBounds, subjectImage, ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
+  if (userAdjustedBounds || !subjectImage) return;
+  const fit = computeSubjectAxisBounds(subjectImage, ribbon.axis);
+  if (!fit) return;
+  const dest = { width: canvasWidth, height: canvasHeight };
+  const next = ribbonWithBounds(ribbon, dest, fit.start, fit.end);
+  const nextSecondary = secondaryRibbon ? ribbonWithBounds(secondaryRibbon, dest, fit.start, fit.end) : null;
+  recorder.push(next, nextSecondary);
+  set({ ribbon: next, secondaryRibbon: nextSecondary });
+}
+
 const EMPTY_RIBBON: RibbonState = {
   axis: 'row',
   linePos: 0.5,
@@ -146,6 +184,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   canvasHeight: 0,
   ribbon: EMPTY_RIBBON,
   secondaryRibbon: null,
+  userAdjustedBounds: false,
   ribbonOpacity: 1,
   ribbonLayerMode: 'behindSubject',
   suggestion: { row: 0.5, column: 0.5 },
@@ -204,6 +243,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
       ribbonOpacity: 1,
       ribbonLayerMode: 'behindSubject',
       secondaryRibbon: null,
+      userAdjustedBounds: false,
       suggestion,
       ribbon,
       recorder,
@@ -245,6 +285,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
         subjectProgress: 1,
         subjectMessage: 'subject ready',
       });
+      autoFitBoundsToSubject(get, set);
     } catch (error) {
       if (jobId !== subjectJobId) return;
       console.warn('Subject cutout failed', error);
@@ -276,7 +317,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const linePos = axis === 'row' ? suggestion.row : suggestion.column;
     const ribbon = buildInitialRibbon(axis, linePos, canvasWidth, canvasHeight);
     recorder.pushImmediate(ribbon, null);
-    set({ ribbon, secondaryRibbon: null });
+    set({ ribbon, secondaryRibbon: null, userAdjustedBounds: false });
     if (subjectStartTimer != null) {
       clearScheduledSubjectCutout();
       set({ subjectMessage: 'detecting after line choice' });
@@ -284,6 +325,8 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
         subjectStartTimer = null;
         void get().regenerateSubjectCutout();
       }, 900);
+    } else {
+      autoFitBoundsToSubject(get, set);
     }
   },
 
@@ -315,24 +358,10 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const clampedStart = Math.min(start, end - 0.02);
     const clampedEnd = Math.max(end, start + 0.02);
     const dest = { width: canvasWidth, height: canvasHeight };
-    const moveRibbon = (state: RibbonState): RibbonState => {
-      const oldLine = { axis: state.axis, linePos: state.linePos, boundStart: state.boundStart, boundEnd: state.boundEnd };
-      const newLine = { ...oldLine, boundStart: clampedStart, boundEnd: clampedEnd };
-      const next: RibbonState = { ...state, boundStart: clampedStart, boundEnd: clampedEnd };
-      for (const key of LANE_KEYS) {
-        const frac = LANE_FRACS[key];
-        const oldAnchor = pointOnLineAtFrac(oldLine, dest, frac);
-        const newAnchor = pointOnLineAtFrac(newLine, dest, frac);
-        const dx = newAnchor.x - oldAnchor.x;
-        const dy = newAnchor.y - oldAnchor.y;
-        next[key] = state[key].map((n) => ({ ...n, x: n.x + dx, y: n.y + dy }));
-      }
-      return next;
-    };
-    const next = moveRibbon(ribbon);
-    const nextSecondary = secondaryRibbon ? moveRibbon(secondaryRibbon) : null;
+    const next = ribbonWithBounds(ribbon, dest, clampedStart, clampedEnd);
+    const nextSecondary = secondaryRibbon ? ribbonWithBounds(secondaryRibbon, dest, clampedStart, clampedEnd) : null;
     recorder.push(next, nextSecondary);
-    set({ ribbon: next, secondaryRibbon: nextSecondary });
+    set({ ribbon: next, secondaryRibbon: nextSecondary, userAdjustedBounds: true });
   },
 
   // Screen 1 is deliberately 1D: dragging only changes how far the ribbon
@@ -411,7 +440,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const nextTarget: RibbonState = { ...target };
     for (const key of LANE_KEYS) {
       const pos = evalEdgeAtS(target[key], t);
-      nextTarget[key] = [...target[key], { id: `${groupId}-${key}`, s: t, ...pos }];
+      nextTarget[key] = [...target[key], { id: `${groupId}-${key}`, s: t, groupId, ...pos }];
     }
     const nextRibbon = side === 'primary' ? nextTarget : ribbon;
     const nextSecondary = side === 'secondary' ? nextTarget : secondaryRibbon;
@@ -432,6 +461,36 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     }
     const nextRibbon = targetSide === 'primary' ? nextTarget : ribbon;
     const nextSecondary = targetSide === 'secondary' ? nextTarget : secondaryRibbon;
+    recorder.pushImmediate(nextRibbon, nextSecondary);
+    set({ ribbon: nextRibbon, secondaryRibbon: nextSecondary });
+  },
+
+  moveCrossSectionGroup(side: RibbonSide, groupId: string, dx: number, dy: number) {
+    const { ribbon, secondaryRibbon, recorder } = get();
+    const target = side === 'primary' ? ribbon : secondaryRibbon;
+    if (!target) return;
+    const nextTarget: RibbonState = { ...target };
+    for (const key of LANE_KEYS) {
+      nextTarget[key] = target[key].map((n) =>
+        n.groupId === groupId ? { ...n, x: n.x + dx, y: n.y + dy } : n,
+      );
+    }
+    const nextRibbon = side === 'primary' ? nextTarget : ribbon;
+    const nextSecondary = side === 'secondary' ? nextTarget : secondaryRibbon;
+    recorder.push(nextRibbon, nextSecondary);
+    set({ ribbon: nextRibbon, secondaryRibbon: nextSecondary });
+  },
+
+  removeCrossSectionGroup(side: RibbonSide, groupId: string) {
+    const { ribbon, secondaryRibbon, recorder } = get();
+    const target = side === 'primary' ? ribbon : secondaryRibbon;
+    if (!target) return;
+    const nextTarget: RibbonState = { ...target };
+    for (const key of LANE_KEYS) {
+      nextTarget[key] = target[key].filter((n) => n.groupId !== groupId);
+    }
+    const nextRibbon = side === 'primary' ? nextTarget : ribbon;
+    const nextSecondary = side === 'secondary' ? nextTarget : secondaryRibbon;
     recorder.pushImmediate(nextRibbon, nextSecondary);
     set({ ribbon: nextRibbon, secondaryRibbon: nextSecondary });
   },
@@ -559,6 +618,7 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
       canvasHeight: 0,
       ribbon: EMPTY_RIBBON,
       secondaryRibbon: null,
+      userAdjustedBounds: false,
       ribbonOpacity: 1,
       ribbonLayerMode: 'behindSubject',
     });

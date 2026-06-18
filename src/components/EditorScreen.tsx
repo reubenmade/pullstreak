@@ -133,7 +133,7 @@ export function EditorScreen() {
               Drag the yellow dots to set the sampled pixels. Pull either arrow for length.
             </p>
             <button className="primary-btn" onClick={() => setPhase('shape')}>
-              Stretch it out
+              Pullstreak it out
             </button>
           </>
         ) : (
@@ -204,7 +204,10 @@ export function EditorScreen() {
               </div>
             )}
 
-            <p className="editor-hint">Tap the ribbon to add a set of dots. Drag any dot to twist.</p>
+            <p className="editor-hint">
+              Tap the ribbon to add a set of dots. Drag any dot to twist, or drag the line between them to move the
+              whole set. Double-tap a dot to remove its set.
+            </p>
             <button className="primary-btn" onClick={goToExport}>
               Export →
             </button>

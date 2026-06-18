@@ -3,13 +3,14 @@
 // `?checkout=success` query param on its own, which anyone could type into
 // the URL bar by hand.
 import Stripe from 'npm:stripe@^17';
-import { corsHeaders } from '../_shared/cors.ts';
+import { corsHeadersFor } from '../_shared/cors.ts';
 
 const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY')!, {
   apiVersion: '2025-09-30.clover',
 });
 
 Deno.serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }

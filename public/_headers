@@ -2,7 +2,9 @@
   Referrer-Policy: strict-origin-when-cross-origin
   X-Content-Type-Options: nosniff
   Permissions-Policy: camera=(), microphone=(), geolocation=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: https://glyprknzdtnyetdawqgb.supabase.co https://us.i.posthog.com https://us-assets.i.posthog.com https://checkout.stripe.com; frame-src https://checkout.stripe.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' https://checkout.stripe.com
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: credentialless
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' blob: https://us-assets.i.posthog.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob: https://glyprknzdtnyetdawqgb.supabase.co https://us.i.posthog.com https://us-assets.i.posthog.com https://checkout.stripe.com; frame-src https://checkout.stripe.com; font-src 'self' https://fonts.gstatic.com; object-src 'none'; base-uri 'self'; form-action 'self' https://checkout.stripe.com
 
 /index.html
   Cache-Control: public, max-age=0, must-revalidate

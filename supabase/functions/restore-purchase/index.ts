@@ -3,7 +3,7 @@
 // $2 toy app doesn't warrant building auth for this. Uses the service role
 // because the purchases table has no client-facing RLS policies at all.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { corsHeaders } from '../_shared/cors.ts';
+import { corsHeadersFor } from '../_shared/cors.ts';
 
 const supabaseAdmin = createClient(
   Deno.env.get('SUPABASE_URL')!,
@@ -11,6 +11,7 @@ const supabaseAdmin = createClient(
 );
 
 Deno.serve(async (req) => {
+  const corsHeaders = corsHeadersFor(req);
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
