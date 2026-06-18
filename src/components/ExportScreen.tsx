@@ -146,7 +146,6 @@ export function ExportScreen() {
             <div className="export-placeholder">Rendering…</div>
           )}
           <div className="export-format-tag">9:16 · 1080p</div>
-          <div className="export-watermark">@stretchapp</div>
         </div>
         {generating && (
           <div className="export-progress">
