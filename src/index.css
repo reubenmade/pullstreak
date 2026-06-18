@@ -386,7 +386,7 @@ button {
 
 .editor-controls-handle {
   align-self: center;
-  width: 64px;
+  min-width: 64px;
   height: 20px;
   margin: -6px 0 0;
   padding: 0;
@@ -397,11 +397,18 @@ button {
   justify-content: center;
 }
 
-.editor-controls-handle-bar {
-  width: 36px;
-  height: 4px;
-  border-radius: 2px;
-  background: rgba(245, 245, 242, 0.32);
+.editor-controls-handle-next {
+  color: var(--lime);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.editor-controls-handle-arrow {
+  color: rgba(245, 245, 242, 0.5);
+  font-size: 16px;
+  line-height: 1;
 }
 
 .editor-control-label {

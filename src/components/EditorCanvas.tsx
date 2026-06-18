@@ -160,21 +160,27 @@ function drawOverlay(
       0.5,
     );
     const stretchPt = stretchHandlePosition(ribbon);
-    const mirrorPt = secondaryRibbon ? stretchHandlePosition(secondaryRibbon) : lineMid;
+    const mirrorPt = secondaryRibbon ? stretchHandlePosition(secondaryRibbon) : null;
     ctx.beginPath();
     ctx.moveTo(lineMid.x, lineMid.y);
     ctx.lineTo(stretchPt.x, stretchPt.y);
-    if (secondaryRibbon) {
+    if (mirrorPt) {
       ctx.moveTo(lineMid.x, lineMid.y);
       ctx.lineTo(mirrorPt.x, mirrorPt.y);
     }
     ctx.strokeStyle = 'rgba(255,59,107,0.6)';
     ctx.lineWidth = 2;
     ctx.stroke();
-    for (const [pt, id, label] of [
+    const stretchHandles: [{ x: number; y: number }, string, string][] = [
       [stretchPt, 'stretch-primary', ribbon.axis === 'row' ? '↓' : '→'],
-      [mirrorPt, 'stretch-mirror', ribbon.axis === 'row' ? '↑' : '←'],
-    ] as const) {
+    ];
+    // Without a mirrored ribbon, this handle would sit exactly on the line's
+    // own midpoint - drawing it there (and letting it win hit-testing) made
+    // that one spot a dead zone that ate clicks meant for the line itself.
+    if (mirrorPt) {
+      stretchHandles.push([mirrorPt, 'stretch-mirror', ribbon.axis === 'row' ? '↑' : '←']);
+    }
+    for (const [pt, id, label] of stretchHandles) {
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, draggingId === id ? 16 : 13, 0, Math.PI * 2);
       ctx.fillStyle = draggingId === id ? '#ffd23b' : '#ff3b6b';
@@ -293,17 +299,30 @@ export function EditorCanvas({ phase }: Props) {
     return Math.max(20, TOUCH_TARGET_CSS_PX / scale);
   }
 
+  // Deliberately tighter than hitRadius(): on the line-pick screen, "drag
+  // the whole line" should be the default gesture almost everywhere on
+  // screen. The touch-target-inflated radius used for shape-phase's many
+  // scattered handles is generous enough that, on a short bound segment, it
+  // can cover the entire segment from both ends - leaving no room for a
+  // whole-line drag to ever win and making every tap near the line grab a
+  // dot instead. This radius only needs to cover the drawn dot itself.
+  function linePointRadius(): number {
+    const canvas = canvasRef.current;
+    const scale = canvas ? displayScale(canvas, canvasWidth, canvasHeight) : 1;
+    return Math.max(10, 16 / scale);
+  }
+
   function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | null {
-    const radius = hitRadius();
+    const radius = linePointRadius();
     const stretchPt = stretchHandlePosition(ribbon);
-    const lineMid = pointOnLineAtFrac(
-      { axis: ribbon.axis, linePos: ribbon.linePos, boundStart: ribbon.boundStart, boundEnd: ribbon.boundEnd },
-      { width: canvasWidth, height: canvasHeight },
-      0.5,
-    );
-    const mirrorPt = secondaryRibbon ? stretchHandlePosition(secondaryRibbon) : lineMid;
     if (Math.hypot(stretchPt.x - x, stretchPt.y - y) <= radius) return 'stretch-primary';
-    if (Math.hypot(mirrorPt.x - x, mirrorPt.y - y) <= radius) return 'stretch-mirror';
+    // Without a mirrored ribbon there's no real mirror handle to grab - it
+    // would otherwise default to the line's own midpoint and swallow clicks
+    // meant for the line itself.
+    if (secondaryRibbon) {
+      const mirrorPt = stretchHandlePosition(secondaryRibbon);
+      if (Math.hypot(mirrorPt.x - x, mirrorPt.y - y) <= radius) return 'stretch-mirror';
+    }
     const startPt = evalEdgeAtS(ribbon.laneA, 0);
     const endPt = evalEdgeAtS(ribbon.laneD, 0);
     if (Math.hypot(startPt.x - x, startPt.y - y) <= radius) return 'bound-start';

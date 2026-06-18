@@ -139,7 +139,11 @@ export function EditorScreen() {
           aria-expanded={!controlsCollapsed}
           aria-label={controlsCollapsed ? 'Show tools' : 'Hide tools'}
         >
-          <span className="editor-controls-handle-bar" />
+          {controlsCollapsed ? (
+            <span className="editor-controls-handle-next">Next</span>
+          ) : (
+            <span className="editor-controls-handle-arrow" aria-hidden="true">▾</span>
+          )}
         </button>
         {controlsCollapsed ? null : phase === 'line' ? (
           <>
