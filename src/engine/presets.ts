@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid';
-import { pointOnLineAtFrac, TERMINUS_GROUP_ID } from './ribbon';
-import type { Axis, EdgeNode, PresetName, RibbonState } from './types';
+import { lineDirection, perpDirection, pointOnLineAtFrac, TERMINUS_GROUP_ID } from './ribbon';
+import type { EdgeNode, LineState, PresetName, RibbonState } from './types';
 
 interface Point2 {
   x: number;
@@ -22,25 +22,23 @@ const LANE_INFO: Array<[key: 'laneA' | 'laneB' | 'laneC' | 'laneD', frac: number
  */
 export function buildPresetLanes(
   name: PresetName,
-  axis: Axis,
-  linePos: number,
-  boundStart: number,
-  boundEnd: number,
+  state: LineState,
   width: number,
   height: number,
   stretchVector?: Point2,
 ): Pick<RibbonState, 'laneA' | 'laneB' | 'laneC' | 'laneD'> {
   const scale = Math.min(width, height);
   const dest = { width, height };
-  const lineState = { axis, linePos, boundStart, boundEnd };
-  const fallbackStretchDir: Point2 = axis === 'row' ? { x: 0, y: 1 } : { x: 1, y: 0 };
+  const lineState = state;
+  const fallbackStretchDir: Point2 =
+    state.axis === 'row' ? { x: 0, y: 1 } : state.axis === 'column' ? { x: 1, y: 0 } : perpDirection(state, dest);
   const stretchLen = stretchVector ? Math.hypot(stretchVector.x, stretchVector.y) : 0;
   const baseLen = Math.max(24, stretchLen || scale * 0.35);
   const stretchDir: Point2 =
     stretchLen > 0.001
       ? { x: stretchVector!.x / stretchLen, y: stretchVector!.y / stretchLen }
       : fallbackStretchDir;
-  const lineDir: Point2 = axis === 'row' ? { x: 1, y: 0 } : { x: 0, y: 1 };
+  const lineDir: Point2 = lineDirection(state, dest);
 
   const result = {} as Pick<RibbonState, 'laneA' | 'laneB' | 'laneC' | 'laneD'>;
 

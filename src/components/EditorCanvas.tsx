@@ -66,24 +66,6 @@ function getHandles(ribbon: RibbonState, side: RibbonSide): Handle[] {
   return handles;
 }
 
-// Dedicated grab handle for moving the whole line, offset perpendicular to
-// it by a fixed reach. Placed on whichever side has more room (top/bottom
-// for a horizontal line, left/right for a vertical one) so it lands in open
-// space rather than over the part of the photo the subject likely occupies.
-const MOVE_HANDLE_GAP = 14;
-const MOVE_HANDLE_REACH = 48;
-
-function moveHandlePosition(ribbon: RibbonState, width: number, height: number): { x: number; y: number } {
-  if (ribbon.axis === 'row') {
-    const y = ribbon.linePos * height;
-    const dir = height - y >= y ? 1 : -1;
-    return { x: width / 2, y: y + dir * (MOVE_HANDLE_GAP + MOVE_HANDLE_REACH) };
-  }
-  const x = ribbon.linePos * width;
-  const dir = width - x >= x ? 1 : -1;
-  return { x: x + dir * (MOVE_HANDLE_GAP + MOVE_HANDLE_REACH), y: height / 2 };
-}
-
 interface Rung {
   side: RibbonSide;
   groupId: string;
@@ -106,6 +88,61 @@ function getGroupRungs(ribbon: RibbonState, side: RibbonSide): Rung[] {
     if (pts.length === RUNG_LANE_ORDER.length) rungs.push({ side, groupId, pts });
   }
   return rungs;
+}
+
+// Dedicated grab handle for moving an entire cross-section (the rung
+// connecting its 4 dots) - extended in line with the rung itself, past
+// whichever of its two ends has more clearance from the canvas edges,
+// rather than perpendicular to it.
+const RUNG_MOVE_GAP = 12;
+const RUNG_MOVE_REACH = 40;
+
+function rungMoveHandlePosition(
+  rung: Rung,
+  width: number,
+  height: number,
+): { point: { x: number; y: number }; anchor: { x: number; y: number } } {
+  const p0 = rung.pts[0];
+  const p3 = rung.pts[rung.pts.length - 1];
+  const dx = p3.x - p0.x;
+  const dy = p3.y - p0.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const reach = RUNG_MOVE_GAP + RUNG_MOVE_REACH;
+  const pastEnd = { x: p3.x + ux * reach, y: p3.y + uy * reach };
+  const pastStart = { x: p0.x - ux * reach, y: p0.y - uy * reach };
+  const clearance = (p: { x: number; y: number }) => Math.min(p.x, width - p.x, p.y, height - p.y);
+  return clearance(pastEnd) >= clearance(pastStart) ? { point: pastEnd, anchor: p3 } : { point: pastStart, anchor: p0 };
+}
+
+function drawMoveIcon(ctx: CanvasRenderingContext2D, x: number, y: number, size: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = '#0b0b0d';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  for (const [dx, dy] of [
+    [0, -1],
+    [0, 1],
+    [-1, 0],
+    [1, 0],
+  ]) {
+    const tipX = dx * size;
+    const tipY = dy * size;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+    const angle = Math.atan2(dy, dx);
+    const ah = size * 0.4;
+    ctx.beginPath();
+    ctx.moveTo(tipX - ah * Math.cos(angle - 0.5), tipY - ah * Math.sin(angle - 0.5));
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(tipX - ah * Math.cos(angle + 0.5), tipY - ah * Math.sin(angle + 0.5));
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawCurve(ctx: CanvasRenderingContext2D, nodes: EdgeNode[], style: string, width: number) {
@@ -140,10 +177,16 @@ function drawOverlay(
       const y = ribbon.linePos * height;
       ctx.moveTo(0, y);
       ctx.lineTo(width, y);
-    } else {
+    } else if (ribbon.axis === 'column') {
       const x = ribbon.linePos * width;
       ctx.moveTo(x, 0);
       ctx.lineTo(x, height);
+    } else {
+      // Extrapolate well past the canvas edges along the line's own angle.
+      const a = pointOnLineAtFrac(ribbon, { width, height }, -4);
+      const b = pointOnLineAtFrac(ribbon, { width, height }, 5);
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
     }
     ctx.stroke();
     ctx.setLineDash([]);
@@ -172,11 +215,7 @@ function drawOverlay(
 
     // stretch handle: 1D slider, strictly perpendicular to the line - just
     // how far the ribbon reaches, no direction/taper until the warp screen
-    const lineMid = pointOnLineAtFrac(
-      { axis: ribbon.axis, linePos: ribbon.linePos, boundStart: ribbon.boundStart, boundEnd: ribbon.boundEnd },
-      { width, height },
-      0.5,
-    );
+    const lineMid = pointOnLineAtFrac(ribbon, { width, height }, 0.5);
     const stretchPt = stretchHandlePosition(ribbon);
     const mirrorPt = secondaryRibbon ? stretchHandlePosition(secondaryRibbon) : null;
     ctx.beginPath();
@@ -189,14 +228,16 @@ function drawOverlay(
     ctx.strokeStyle = 'rgba(255,59,107,0.6)';
     ctx.lineWidth = 2;
     ctx.stroke();
+    const stretchLabel = ribbon.axis === 'row' ? '↓' : ribbon.axis === 'column' ? '→' : '⤢';
+    const mirrorLabel = ribbon.axis === 'row' ? '↑' : ribbon.axis === 'column' ? '←' : '⤢';
     const stretchHandles: [{ x: number; y: number }, string, string][] = [
-      [stretchPt, 'stretch-primary', ribbon.axis === 'row' ? '↓' : '→'],
+      [stretchPt, 'stretch-primary', stretchLabel],
     ];
     // Without a mirrored ribbon, this handle would sit exactly on the line's
     // own midpoint - drawing it there (and letting it win hit-testing) made
     // that one spot a dead zone that ate clicks meant for the line itself.
     if (mirrorPt) {
-      stretchHandles.push([mirrorPt, 'stretch-mirror', ribbon.axis === 'row' ? '↑' : '←']);
+      stretchHandles.push([mirrorPt, 'stretch-mirror', mirrorLabel]);
     }
     for (const [pt, id, label] of stretchHandles) {
       ctx.beginPath();
@@ -212,32 +253,6 @@ function drawOverlay(
       ctx.textBaseline = 'middle';
       ctx.fillText(label, pt.x, pt.y + 0.5);
     }
-
-    // Dedicated "move the whole line" handle - dragging anywhere on the
-    // line already does this, but a lot of taps near it were landing on the
-    // bound/stretch dots instead, so this gives a deliberate, generously
-    // sized target that's unambiguous.
-    const movePt = moveHandlePosition(ribbon, width, height);
-    const lineAnchor = ribbon.axis === 'row' ? { x: width / 2, y: lineMid.y } : { x: lineMid.x, y: height / 2 };
-    const isMovingLine = draggingId === 'line';
-    ctx.beginPath();
-    ctx.moveTo(lineAnchor.x, lineAnchor.y);
-    ctx.lineTo(movePt.x, movePt.y);
-    ctx.strokeStyle = 'rgba(245,245,242,0.5)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(movePt.x, movePt.y, isMovingLine ? 19 : 16, 0, Math.PI * 2);
-    ctx.fillStyle = isMovingLine ? '#ffd23b' : 'rgba(245,245,242,0.94)';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = 'rgba(0,0,0,0.4)';
-    ctx.stroke();
-    ctx.fillStyle = '#0b0b0d';
-    ctx.font = 'bold 18px Archivo, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(ribbon.axis === 'row' ? '↕' : '↔', movePt.x, movePt.y + 0.5);
   } else {
     if (secondaryRibbon) {
       drawCurve(ctx, secondaryRibbon.laneA, 'rgba(199,251,58,0.32)', 2);
@@ -262,6 +277,26 @@ function drawOverlay(
       ctx.strokeStyle = isDragging ? 'rgba(255,210,59,0.9)' : 'rgba(255,255,255,0.55)';
       ctx.lineWidth = isDragging ? 3 : 2;
       ctx.stroke();
+
+      // Dedicated "move this whole set" handle - dragging the rung line
+      // itself already does this, but it's thin and easy to miss between
+      // the 4 dots. Extends in line with the rung, past whichever end has
+      // more room, rather than crowding the dots perpendicular to it.
+      const { point: movePt, anchor } = rungMoveHandlePosition(rung, width, height);
+      ctx.beginPath();
+      ctx.moveTo(anchor.x, anchor.y);
+      ctx.lineTo(movePt.x, movePt.y);
+      ctx.strokeStyle = isDragging ? 'rgba(255,210,59,0.6)' : 'rgba(245,245,242,0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(movePt.x, movePt.y, isDragging ? 17 : 14, 0, Math.PI * 2);
+      ctx.fillStyle = isDragging ? '#ffd23b' : 'rgba(245,245,242,0.94)';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+      ctx.stroke();
+      drawMoveIcon(ctx, movePt.x, movePt.y, isDragging ? 7 : 6);
     }
 
     const handles = [
@@ -309,6 +344,8 @@ export function EditorCanvas({ phase }: Props) {
   const ribbonLayerMode = usePixelStretchStore((s) => s.ribbonLayerMode);
   const setLinePos = usePixelStretchStore((s) => s.setLinePos);
   const setBounds = usePixelStretchStore((s) => s.setBounds);
+  const setCustomEndpoint = usePixelStretchStore((s) => s.setCustomEndpoint);
+  const translateCustomLine = usePixelStretchStore((s) => s.translateCustomLine);
   const setStretchLength = usePixelStretchStore((s) => s.setStretchLength);
   const setMirrorStretchLength = usePixelStretchStore((s) => s.setMirrorStretchLength);
   const updateNodePosition = usePixelStretchStore((s) => s.updateNodePosition);
@@ -356,10 +393,7 @@ export function EditorCanvas({ phase }: Props) {
     return Math.max(10, 16 / scale);
   }
 
-  function lineHandleHitTest(
-    x: number,
-    y: number,
-  ): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | 'move-line' | null {
+  function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | null {
     const radius = linePointRadius();
     const stretchPt = stretchHandlePosition(ribbon);
     if (Math.hypot(stretchPt.x - x, stretchPt.y - y) <= radius) return 'stretch-primary';
@@ -374,11 +408,6 @@ export function EditorCanvas({ phase }: Props) {
     const endPt = evalEdgeAtS(ribbon.laneD, 0);
     if (Math.hypot(startPt.x - x, startPt.y - y) <= radius) return 'bound-start';
     if (Math.hypot(endPt.x - x, endPt.y - y) <= radius) return 'bound-end';
-    // The dedicated move handle gets the same generous touch target used
-    // elsewhere - it's an explicit, isolated affordance, not competing for
-    // space with anything else nearby.
-    const movePt = moveHandlePosition(ribbon, canvasWidth, canvasHeight);
-    if (Math.hypot(movePt.x - x, movePt.y - y) <= hitRadius()) return 'move-line';
     return null;
   }
 
@@ -403,6 +432,13 @@ export function EditorCanvas({ phase }: Props) {
       ...(secondaryRibbon ? getGroupRungs(secondaryRibbon, 'secondary') : []),
       ...getGroupRungs(ribbon, 'primary'),
     ];
+    // Check the dedicated move handles first - they're an explicit,
+    // isolated target and shouldn't lose out to a thin rung segment that
+    // happens to pass nearby.
+    for (const rung of rungs) {
+      const { point: movePt } = rungMoveHandlePosition(rung, canvasWidth, canvasHeight);
+      if (Math.hypot(movePt.x - x, movePt.y - y) <= radius) return { side: rung.side, groupId: rung.groupId };
+    }
     for (const rung of rungs) {
       for (let i = 0; i < rung.pts.length - 1; i++) {
         const a = rung.pts[i];
@@ -414,6 +450,10 @@ export function EditorCanvas({ phase }: Props) {
   }
 
   function moveBoundHandle(handle: 'bound-start' | 'bound-end', x: number, y: number) {
+    if (ribbon.axis === 'custom') {
+      setCustomEndpoint(handle === 'bound-start' ? 'start' : 'end', x / canvasWidth, y / canvasHeight);
+      return;
+    }
     const pos = ribbon.axis === 'row' ? x / canvasWidth : y / canvasHeight;
     const clamped = Math.min(1, Math.max(0, pos));
     if (handle === 'bound-start') setBounds(clamped, ribbon.boundEnd);
@@ -434,15 +474,19 @@ export function EditorCanvas({ phase }: Props) {
       } else if (handle === 'stretch-mirror') {
         draggingRef.current = 'stretch-mirror';
         setMirrorStretchLength(x, y);
-      } else if (handle === 'bound-start' || handle === 'bound-end') {
+      } else if (handle) {
         draggingRef.current = handle;
         moveBoundHandle(handle, x, y);
       } else {
-        // handle is null (clicked elsewhere on the line) or 'move-line'
-        // (the dedicated handle) - both mean "drag the whole line".
         draggingRef.current = 'line';
-        const pos = ribbon.axis === 'row' ? y / canvasHeight : x / canvasWidth;
-        setLinePos(Math.min(1, Math.max(0, pos)));
+        if (ribbon.axis === 'custom') {
+          // Custom has no single scalar position to jump to - the drag is
+          // delta-based, so just record the start point and wait for moves.
+          lastPointRef.current = { x, y };
+        } else {
+          const pos = ribbon.axis === 'row' ? y / canvasHeight : x / canvasWidth;
+          setLinePos(Math.min(1, Math.max(0, pos)));
+        }
       }
     } else {
       const hit = findNearestHandle(x, y);
@@ -472,8 +516,14 @@ export function EditorCanvas({ phase }: Props) {
       } else if (draggingRef.current === 'bound-start' || draggingRef.current === 'bound-end') {
         moveBoundHandle(draggingRef.current, x, y);
       } else if (draggingRef.current === 'line') {
-        const pos = ribbon.axis === 'row' ? y / canvasHeight : x / canvasWidth;
-        setLinePos(Math.min(1, Math.max(0, pos)));
+        if (ribbon.axis === 'custom') {
+          const last = lastPointRef.current ?? { x, y };
+          translateCustomLine(x - last.x, y - last.y);
+          lastPointRef.current = { x, y };
+        } else {
+          const pos = ribbon.axis === 'row' ? y / canvasHeight : x / canvasWidth;
+          setLinePos(Math.min(1, Math.max(0, pos)));
+        }
       }
     } else if (draggingGroupRef.current) {
       const last = lastPointRef.current ?? { x, y };

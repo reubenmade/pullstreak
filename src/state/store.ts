@@ -13,13 +13,14 @@ import {
   evalArc,
   evalEdgeAtS,
   isPointInRibbon,
+  perpDirection,
   pointOnLineAtFrac,
   TERMINUS_GROUP_ID,
 } from '../engine/ribbon';
 import type {
   Axis,
-  EdgeNode,
   EditLogEntry,
+  LineState,
   PresetName,
   RibbonLayerMode,
   RibbonState,
@@ -84,6 +85,8 @@ interface PixelStretchState {
   setAxis: (axis: Axis) => void;
   setLinePos: (pos: number) => void;
   setBounds: (start: number, end: number) => void;
+  setCustomEndpoint: (which: 'start' | 'end', xFrac: number, yFrac: number) => void;
+  translateCustomLine: (dxPx: number, dyPx: number) => void;
   setStretchLength: (rawX: number, rawY: number) => void;
   updateNodePosition: (side: RibbonSide, lane: LaneKey, id: string, x: number, y: number) => void;
   commitInteraction: () => void;
@@ -140,53 +143,50 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+const DEFAULT_CUSTOM_START = { x: DEFAULT_BOUND_START, y: 0.5 };
+const DEFAULT_CUSTOM_END = { x: DEFAULT_BOUND_END, y: 0.5 };
+
 function buildInitialRibbon(
   axis: Axis,
   linePos: number,
   width: number,
   height: number,
+  customStart?: { x: number; y: number },
+  customEnd?: { x: number; y: number },
 ): RibbonState {
   const boundStart = DEFAULT_BOUND_START;
   const boundEnd = DEFAULT_BOUND_END;
-  const stretchVector = defaultStretchVector(axis, width, height);
+  const resolvedCustomStart = customStart ?? { x: boundStart, y: linePos };
+  const resolvedCustomEnd = customEnd ?? { x: boundEnd, y: linePos };
+  const lineState: LineState = {
+    axis,
+    linePos,
+    boundStart,
+    boundEnd,
+    customStart: resolvedCustomStart,
+    customEnd: resolvedCustomEnd,
+  };
+  const stretchVector = defaultStretchVector(lineState, width, height);
   return {
     axis,
     linePos,
     boundStart,
     boundEnd,
-    ...defaultLanes(axis, linePos, boundStart, boundEnd, stretchVector, width, height),
+    customStart: resolvedCustomStart,
+    customEnd: resolvedCustomEnd,
+    ...defaultLanes(lineState, stretchVector, width, height),
   };
 }
 
-function ribbonWithLinePos(state: RibbonState, dest: { width: number; height: number }, pos: number): RibbonState {
-  const oldCoord = state.linePos * (state.axis === 'row' ? dest.height : dest.width);
-  const newCoord = pos * (state.axis === 'row' ? dest.height : dest.width);
-  const delta = newCoord - oldCoord;
-  const translate = (nodes: EdgeNode[]) =>
-    nodes.map((n) => (state.axis === 'row' ? { ...n, y: n.y + delta } : { ...n, x: n.x + delta }));
-  return {
-    ...state,
-    linePos: pos,
-    laneA: translate(state.laneA),
-    laneB: translate(state.laneB),
-    laneC: translate(state.laneC),
-    laneD: translate(state.laneD),
-  };
-}
+type LinePatch = Partial<Pick<RibbonState, 'linePos' | 'boundStart' | 'boundEnd' | 'customStart' | 'customEnd'>>;
 
-function ribbonWithBounds(
-  state: RibbonState,
-  dest: { width: number; height: number },
-  start: number,
-  end: number,
-): RibbonState {
-  const oldLine = { axis: state.axis, linePos: state.linePos, boundStart: state.boundStart, boundEnd: state.boundEnd };
-  const newLine = { ...oldLine, boundStart: start, boundEnd: end };
-  const next: RibbonState = { ...state, boundStart: start, boundEnd: end };
+/** Applies a patch to the line-defining fields and rigidly shifts every lane's anchor (s=0 point per lane-frac) by however much that lane's point on the line moved. */
+function ribbonWithLine(state: RibbonState, dest: { width: number; height: number }, patch: LinePatch): RibbonState {
+  const next: RibbonState = { ...state, ...patch };
   for (const key of LANE_KEYS) {
     const frac = LANE_FRACS[key];
-    const oldAnchor = pointOnLineAtFrac(oldLine, dest, frac);
-    const newAnchor = pointOnLineAtFrac(newLine, dest, frac);
+    const oldAnchor = pointOnLineAtFrac(state, dest, frac);
+    const newAnchor = pointOnLineAtFrac(next, dest, frac);
     const dx = newAnchor.x - oldAnchor.x;
     const dy = newAnchor.y - oldAnchor.y;
     next[key] = state[key].map((n) => ({ ...n, x: n.x + dx, y: n.y + dy }));
@@ -202,7 +202,9 @@ function ribbonWithBounds(
 function autoFitBoundsToSubject(get: () => PixelStretchState, set: (partial: Partial<PixelStretchState>) => void) {
   const { userAdjustedBounds, userAdjustedLinePos, subjectImage, ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } =
     get();
-  if (!subjectImage) return;
+  // Diagonal subject-aware auto-fit isn't supported - custom mode opts out
+  // entirely, same as if the user had already adjusted things manually.
+  if (!subjectImage || ribbon.axis === 'custom') return;
   const dest = { width: canvasWidth, height: canvasHeight };
 
   let next = ribbon;
@@ -214,8 +216,8 @@ function autoFitBoundsToSubject(get: () => PixelStretchState, set: (partial: Par
     const centerFit = computeSubjectAxisBounds(subjectImage, perpendicularAxis);
     if (centerFit) {
       const center = (centerFit.start + centerFit.end) / 2;
-      next = ribbonWithLinePos(next, dest, center);
-      nextSecondary = nextSecondary ? ribbonWithLinePos(nextSecondary, dest, center) : null;
+      next = ribbonWithLine(next, dest, { linePos: center });
+      nextSecondary = nextSecondary ? ribbonWithLine(nextSecondary, dest, { linePos: center }) : null;
       changed = true;
     }
   }
@@ -223,8 +225,10 @@ function autoFitBoundsToSubject(get: () => PixelStretchState, set: (partial: Par
   if (!userAdjustedBounds) {
     const fit = computeSubjectAxisBounds(subjectImage, ribbon.axis);
     if (fit) {
-      next = ribbonWithBounds(next, dest, fit.start, fit.end);
-      nextSecondary = nextSecondary ? ribbonWithBounds(nextSecondary, dest, fit.start, fit.end) : null;
+      next = ribbonWithLine(next, dest, { boundStart: fit.start, boundEnd: fit.end });
+      nextSecondary = nextSecondary
+        ? ribbonWithLine(nextSecondary, dest, { boundStart: fit.start, boundEnd: fit.end })
+        : null;
       changed = true;
     }
   }
@@ -239,6 +243,8 @@ const EMPTY_RIBBON: RibbonState = {
   linePos: 0.5,
   boundStart: 0.2,
   boundEnd: 0.8,
+  customStart: DEFAULT_CUSTOM_START,
+  customEnd: DEFAULT_CUSTOM_END,
   laneA: [],
   laneB: [],
   laneC: [],
@@ -411,9 +417,27 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
 
   setAxis(axis: Axis) {
     track('editor_axis_selected', { axis });
-    const { canvasWidth, canvasHeight, suggestion, recorder } = get();
-    const linePos = axis === 'row' ? suggestion.row : suggestion.column;
-    const ribbon = buildInitialRibbon(axis, linePos, canvasWidth, canvasHeight);
+    const { canvasWidth, canvasHeight, suggestion, recorder, ribbon: currentRibbon } = get();
+    const dest = { width: canvasWidth, height: canvasHeight };
+    let ribbon: RibbonState;
+    if (axis === 'custom') {
+      // Seed from the current line's actual current endpoints (whatever
+      // axis/bounds were active before switching) so the line doesn't jump -
+      // it starts flat/fixed, and the user creates the angle by dragging.
+      const startPt = pointOnLineAtFrac(currentRibbon, dest, 0);
+      const endPt = pointOnLineAtFrac(currentRibbon, dest, 1);
+      ribbon = buildInitialRibbon(
+        axis,
+        currentRibbon.linePos,
+        canvasWidth,
+        canvasHeight,
+        { x: startPt.x / canvasWidth, y: startPt.y / canvasHeight },
+        { x: endPt.x / canvasWidth, y: endPt.y / canvasHeight },
+      );
+    } else {
+      const linePos = axis === 'row' ? suggestion.row : suggestion.column;
+      ribbon = buildInitialRibbon(axis, linePos, canvasWidth, canvasHeight);
+    }
     recorder.pushImmediate(ribbon, null);
     set({ ribbon, secondaryRibbon: null, userAdjustedBounds: false, userAdjustedLinePos: false });
     if (subjectStartTimer != null) {
@@ -431,8 +455,8 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
   setLinePos(pos: number) {
     const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
     const dest = { width: canvasWidth, height: canvasHeight };
-    const next = ribbonWithLinePos(ribbon, dest, pos);
-    const nextSecondary = secondaryRibbon ? ribbonWithLinePos(secondaryRibbon, dest, pos) : null;
+    const next = ribbonWithLine(ribbon, dest, { linePos: pos });
+    const nextSecondary = secondaryRibbon ? ribbonWithLine(secondaryRibbon, dest, { linePos: pos }) : null;
     recorder.push(next, nextSecondary);
     set({ ribbon: next, secondaryRibbon: nextSecondary, userAdjustedLinePos: true });
   },
@@ -442,26 +466,62 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     const clampedStart = Math.min(start, end - 0.02);
     const clampedEnd = Math.max(end, start + 0.02);
     const dest = { width: canvasWidth, height: canvasHeight };
-    const next = ribbonWithBounds(ribbon, dest, clampedStart, clampedEnd);
-    const nextSecondary = secondaryRibbon ? ribbonWithBounds(secondaryRibbon, dest, clampedStart, clampedEnd) : null;
+    const patch = { boundStart: clampedStart, boundEnd: clampedEnd };
+    const next = ribbonWithLine(ribbon, dest, patch);
+    const nextSecondary = secondaryRibbon ? ribbonWithLine(secondaryRibbon, dest, patch) : null;
     recorder.push(next, nextSecondary);
     set({ ribbon: next, secondaryRibbon: nextSecondary, userAdjustedBounds: true });
   },
 
-  // Screen 1 is deliberately 1D: dragging only changes how far the ribbon
-  // reaches out, strictly perpendicular to the line. Picking a direction
-  // (and independently tapering/twisting) is what the warp screen is for.
+  setCustomEndpoint(which: 'start' | 'end', xFrac: number, yFrac: number) {
+    const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
+    const dest = { width: canvasWidth, height: canvasHeight };
+    const point = { x: Math.min(1, Math.max(0, xFrac)), y: Math.min(1, Math.max(0, yFrac)) };
+    const patch = which === 'start' ? { customStart: point } : { customEnd: point };
+    const next = ribbonWithLine(ribbon, dest, patch);
+    const nextSecondary = secondaryRibbon ? ribbonWithLine(secondaryRibbon, dest, patch) : null;
+    recorder.push(next, nextSecondary);
+    set({ ribbon: next, secondaryRibbon: nextSecondary, userAdjustedBounds: true });
+  },
+
+  // Custom mode has no single scalar "position" to set absolutely the way
+  // setLinePos does, so dragging the whole line is delta-based instead.
+  translateCustomLine(dxPx: number, dyPx: number) {
+    const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
+    const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+    const translate = (state: RibbonState): RibbonState => {
+      const customStart = {
+        x: clamp01(state.customStart.x + dxPx / canvasWidth),
+        y: clamp01(state.customStart.y + dyPx / canvasHeight),
+      };
+      const customEnd = {
+        x: clamp01(state.customEnd.x + dxPx / canvasWidth),
+        y: clamp01(state.customEnd.y + dyPx / canvasHeight),
+      };
+      const next: RibbonState = { ...state, customStart, customEnd };
+      for (const key of LANE_KEYS) {
+        next[key] = state[key].map((n) => ({ ...n, x: n.x + dxPx, y: n.y + dyPx }));
+      }
+      return next;
+    };
+    const next = translate(ribbon);
+    const nextSecondary = secondaryRibbon ? translate(secondaryRibbon) : null;
+    recorder.push(next, nextSecondary);
+    set({ ribbon: next, secondaryRibbon: nextSecondary, userAdjustedLinePos: true });
+  },
+
+  // Screen 1 is deliberately 1D for row/column: dragging only changes how
+  // far the ribbon reaches out, strictly perpendicular to the line. Custom
+  // mode's perpendicular is derived from the line's actual (possibly
+  // diagonal) angle. Picking a direction (and independently
+  // tapering/twisting) is what the warp screen is for.
   setStretchLength(rawX: number, rawY: number) {
     const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
     const dest = { width: canvasWidth, height: canvasHeight };
-    const lineState = {
-      axis: ribbon.axis,
-      linePos: ribbon.linePos,
-      boundStart: ribbon.boundStart,
-      boundEnd: ribbon.boundEnd,
-    };
+    const lineState = ribbon;
     const mid = pointOnLineAtFrac(lineState, dest, 0.5);
-    const perp = ribbon.axis === 'row' ? { x: 0, y: 1 } : { x: 1, y: 0 };
+    const perp =
+      ribbon.axis === 'row' ? { x: 0, y: 1 } : ribbon.axis === 'column' ? { x: 1, y: 0 } : perpDirection(ribbon, dest);
     const length = (rawX - mid.x) * perp.x + (rawY - mid.y) * perp.y;
 
     const next: RibbonState = { ...ribbon };
@@ -595,30 +655,12 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
     track('editor_preset_applied', { preset: name });
     const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
     const applyTo = (state: RibbonState): RibbonState => {
-      const lineMid = pointOnLineAtFrac(
-        {
-          axis: state.axis,
-          linePos: state.linePos,
-          boundStart: state.boundStart,
-          boundEnd: state.boundEnd,
-        },
-        { width: canvasWidth, height: canvasHeight },
-        0.5,
-      );
+      const lineMid = pointOnLineAtFrac(state, { width: canvasWidth, height: canvasHeight }, 0.5);
       const farB = evalEdgeAtS(state.laneB, 1);
       const farC = evalEdgeAtS(state.laneC, 1);
       const farMid = { x: (farB.x + farC.x) / 2, y: (farB.y + farC.y) / 2 };
       const stretchVector = { x: farMid.x - lineMid.x, y: farMid.y - lineMid.y };
-      const lanes = buildPresetLanes(
-        name,
-        state.axis,
-        state.linePos,
-        state.boundStart,
-        state.boundEnd,
-        canvasWidth,
-        canvasHeight,
-        stretchVector,
-      );
+      const lanes = buildPresetLanes(name, state, canvasWidth, canvasHeight, stretchVector);
       return { ...state, ...lanes };
     };
     const next = applyTo(ribbon);
@@ -637,17 +679,10 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
 
   setMirrorStretchLength(rawX: number, rawY: number) {
     const { ribbon, secondaryRibbon, canvasWidth, canvasHeight, recorder } = get();
-    const mid = pointOnLineAtFrac(
-      {
-        axis: ribbon.axis,
-        linePos: ribbon.linePos,
-        boundStart: ribbon.boundStart,
-        boundEnd: ribbon.boundEnd,
-      },
-      { width: canvasWidth, height: canvasHeight },
-      0.5,
-    );
-    const perp = ribbon.axis === 'row' ? { x: 0, y: 1 } : { x: 1, y: 0 };
+    const dest = { width: canvasWidth, height: canvasHeight };
+    const mid = pointOnLineAtFrac(ribbon, dest, 0.5);
+    const perp =
+      ribbon.axis === 'row' ? { x: 0, y: 1 } : ribbon.axis === 'column' ? { x: 1, y: 0 } : perpDirection(ribbon, dest);
     const projected = (rawX - mid.x) * perp.x + (rawY - mid.y) * perp.y;
     const length = Math.max(0, -projected);
     if (length <= 1) {
@@ -656,23 +691,10 @@ export const usePixelStretchStore = create<PixelStretchState>((set, get) => ({
       return;
     }
 
-    const lineState = {
-      axis: ribbon.axis,
-      linePos: ribbon.linePos,
-      boundStart: ribbon.boundStart,
-      boundEnd: ribbon.boundEnd,
-    };
+    const lineState = ribbon;
     const base = secondaryRibbon ?? {
       ...ribbon,
-      ...defaultLanes(
-        ribbon.axis,
-        ribbon.linePos,
-        ribbon.boundStart,
-        ribbon.boundEnd,
-        { x: -length * perp.x, y: -length * perp.y },
-        canvasWidth,
-        canvasHeight,
-      ),
+      ...defaultLanes(ribbon, { x: -length * perp.x, y: -length * perp.y }, canvasWidth, canvasHeight),
     };
     const nextSecondary: RibbonState = { ...base };
     for (const key of LANE_KEYS) {

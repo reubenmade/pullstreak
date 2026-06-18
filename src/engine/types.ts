@@ -1,4 +1,4 @@
-export type Axis = 'row' | 'column';
+export type Axis = 'row' | 'column' | 'custom';
 
 /**
  * A control point on one of the ribbon's 4 lanes, in working-canvas px
@@ -22,6 +22,9 @@ export interface RibbonState {
   boundStart: number;
   /** fraction 0..1 along the line itself - end of the sampled segment */
   boundEnd: number;
+  /** Only meaningful when axis === 'custom': the line's two endpoints directly, as independent x/y fractions of canvas width/height. Inert (unused) otherwise. */
+  customStart: { x: number; y: number };
+  customEnd: { x: number; y: number };
   /**
    * 4 lanes, each fixed at a position along the sampled line segment
    * (0%, 25%, 75%, 100% of the way from boundStart to boundEnd) and each
@@ -35,6 +38,9 @@ export interface RibbonState {
   laneC: EdgeNode[];
   laneD: EdgeNode[];
 }
+
+/** The line-defining subset of RibbonState, shared by every helper that computes positions/directions along the line. */
+export type LineState = Pick<RibbonState, 'axis' | 'linePos' | 'boundStart' | 'boundEnd' | 'customStart' | 'customEnd'>;
 
 export type RibbonLayerMode = 'behindSubject' | 'front';
 

@@ -1,5 +1,5 @@
 import { evalSplineAtS, type Point } from './spline';
-import type { EdgeNode, RenderOptions, RibbonState } from './types';
+import type { EdgeNode, LineState, RenderOptions, RibbonState } from './types';
 
 const EDGE_SAMPLES = 120;
 const CAP_OVERSHOOT_PX = 3;
@@ -71,17 +71,43 @@ export function evalArc(table: ArcTable, frac: number): Point {
   return evalEdgeAtS(table.nodes, raw0 + (raw1 - raw0) * segFrac);
 }
 
-/** The literal point on the sampled line at relative fraction `frac` (0=boundStart, 1=boundEnd). */
-export function pointOnLineAtFrac(
-  state: Pick<RibbonState, 'axis' | 'linePos' | 'boundStart' | 'boundEnd'>,
-  dest: ImageDims,
-  frac: number,
-): Point {
-  const segS = state.boundStart + frac * (state.boundEnd - state.boundStart);
-  if (state.axis === 'row') {
-    return { x: segS * dest.width, y: state.linePos * dest.height };
+/** Where the line's two ends actually are, in destination px. The single source of truth all line-position math derives from. */
+export function lineEndpoints(state: LineState, dest: ImageDims): { start: Point; end: Point } {
+  if (state.axis === 'custom') {
+    return {
+      start: { x: state.customStart.x * dest.width, y: state.customStart.y * dest.height },
+      end: { x: state.customEnd.x * dest.width, y: state.customEnd.y * dest.height },
+    };
   }
-  return { x: state.linePos * dest.width, y: segS * dest.height };
+  if (state.axis === 'row') {
+    return {
+      start: { x: state.boundStart * dest.width, y: state.linePos * dest.height },
+      end: { x: state.boundEnd * dest.width, y: state.linePos * dest.height },
+    };
+  }
+  return {
+    start: { x: state.linePos * dest.width, y: state.boundStart * dest.height },
+    end: { x: state.linePos * dest.width, y: state.boundEnd * dest.height },
+  };
+}
+
+/** The literal point on the sampled line at relative fraction `frac` (0=start, 1=end). `frac` outside [0,1] extrapolates along the line. */
+export function pointOnLineAtFrac(state: LineState, dest: ImageDims, frac: number): Point {
+  const { start, end } = lineEndpoints(state, dest);
+  return { x: start.x + frac * (end.x - start.x), y: start.y + frac * (end.y - start.y) };
+}
+
+/** Unit vector from the line's start to its end. */
+export function lineDirection(state: LineState, dest: ImageDims): Point {
+  const { start, end } = lineEndpoints(state, dest);
+  const len = Math.hypot(end.x - start.x, end.y - start.y) || 1;
+  return { x: (end.x - start.x) / len, y: (end.y - start.y) / len };
+}
+
+/** Unit vector perpendicular to the line. Only used for custom-angle lines - row/column call sites keep their own established direction literals (some are sign-sensitive). */
+export function perpDirection(state: LineState, dest: ImageDims): Point {
+  const dir = lineDirection(state, dest);
+  return { x: -dir.y, y: dir.x };
 }
 
 // Source-space "thickness" the line gets duplicated into. Color never
@@ -103,12 +129,34 @@ const STRIP_THICKNESS = 6;
 function extractStrip(image: HTMLImageElement, state: RibbonState): HTMLCanvasElement {
   const srcW = image.naturalWidth;
   const srcH = image.naturalHeight;
+  const strip = document.createElement('canvas');
+
+  if (state.axis === 'custom') {
+    const p0 = { x: state.customStart.x * srcW, y: state.customStart.y * srcH };
+    const p1 = { x: state.customEnd.x * srcW, y: state.customEnd.y * srcH };
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const segPx = Math.max(1, Math.round(Math.hypot(dx, dy)));
+    const angle = Math.atan2(dy, dx);
+    strip.width = segPx;
+    strip.height = STRIP_THICKNESS;
+    const ctx = strip.getContext('2d');
+    if (!ctx) return strip;
+    // Standard rotate-about-a-point idiom: p0 lands at the strip's
+    // left-center, p1 at the right-center, with the line itself flattened
+    // onto the strip's horizontal centerline - giving free bilinear
+    // sampling along the diagonal via the rotated drawImage.
+    ctx.translate(0, STRIP_THICKNESS / 2);
+    ctx.rotate(-angle);
+    ctx.translate(-p0.x, -p0.y);
+    ctx.drawImage(image, 0, 0);
+    return strip;
+  }
+
   const segPx = Math.max(
     1,
     Math.round((state.boundEnd - state.boundStart) * (state.axis === 'row' ? srcW : srcH)),
   );
-
-  const strip = document.createElement('canvas');
   strip.width = state.axis === 'row' ? segPx : STRIP_THICKNESS;
   strip.height = state.axis === 'row' ? STRIP_THICKNESS : segPx;
   const ctx = strip.getContext('2d');
@@ -128,7 +176,8 @@ function extractStrip(image: HTMLImageElement, state: RibbonState): HTMLCanvasEl
 
 /** Source corner for a band edge at relative line-position `frac`, on the "start" (0) or "end" (1) side of the thickness axis. */
 function stripCorner(axis: RibbonState['axis'], strip: ImageDims, frac: number, edge: 0 | 1): Point {
-  if (axis === 'row') {
+  // custom strips are always built width-major in extractStrip, same layout as row.
+  if (axis !== 'column') {
     return { x: frac * strip.width, y: edge === 0 ? 0 : strip.height - 1 };
   }
   return { x: edge === 0 ? 0 : strip.width - 1, y: frac * strip.height };
@@ -388,22 +437,21 @@ export function closestTOnRibbon(state: RibbonState, x: number, y: number): numb
   return bestT;
 }
 
-export function defaultStretchVector(axis: RibbonState['axis'], width: number, height: number): Point {
+export function defaultStretchVector(state: LineState, width: number, height: number): Point {
   const offset = Math.min(width, height) * 0.18;
-  return axis === 'row' ? { x: 0, y: offset } : { x: offset, y: 0 };
+  if (state.axis === 'row') return { x: 0, y: offset };
+  if (state.axis === 'column') return { x: offset, y: 0 };
+  const perp = perpDirection(state, { width, height });
+  return { x: perp.x * offset, y: perp.y * offset };
 }
 
 export function defaultLanes(
-  axis: RibbonState['axis'],
-  linePos: number,
-  boundStart: number,
-  boundEnd: number,
+  state: LineState,
   stretchVector: Point,
   width: number,
   height: number,
 ): Pick<RibbonState, 'laneA' | 'laneB' | 'laneC' | 'laneD'> {
   const dest = { width, height };
-  const stateForLine = { axis, linePos, boundStart, boundEnd };
   const fracs: Array<[keyof Pick<RibbonState, 'laneA' | 'laneB' | 'laneC' | 'laneD'>, number]> = [
     ['laneA', 0],
     ['laneB', 0.25],
@@ -412,7 +460,7 @@ export function defaultLanes(
   ];
   const result = {} as Pick<RibbonState, 'laneA' | 'laneB' | 'laneC' | 'laneD'>;
   for (const [key, frac] of fracs) {
-    const onLine = pointOnLineAtFrac(stateForLine, dest, frac);
+    const onLine = pointOnLineAtFrac(state, dest, frac);
     const far = { x: onLine.x + stretchVector.x, y: onLine.y + stretchVector.y };
     result[key] = [
       { id: `${key}-0`, s: 0, ...onLine },

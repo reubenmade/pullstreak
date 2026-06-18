@@ -6,6 +6,8 @@ export function cloneRibbonState(state: RibbonState): RibbonState {
     linePos: state.linePos,
     boundStart: state.boundStart,
     boundEnd: state.boundEnd,
+    customStart: { ...state.customStart },
+    customEnd: { ...state.customEnd },
     laneA: state.laneA.map((n) => ({ ...n })),
     laneB: state.laneB.map((n) => ({ ...n })),
     laneC: state.laneC.map((n) => ({ ...n })),

@@ -173,9 +173,17 @@ export function EditorScreen() {
               >
                 ↕ Vertical
               </button>
+              <button
+                className={ribbon.axis === 'custom' ? 'active' : ''}
+                onClick={() => setAxis('custom')}
+              >
+                ⤢ Custom
+              </button>
             </div>
             <p className="editor-hint">
-              Drag the yellow dots to set the sampled pixels. Pull either arrow for length.
+              {ribbon.axis === 'custom'
+                ? 'Drag either yellow dot to angle the line. Pull the arrow for length.'
+                : 'Drag the yellow dots to set the sampled pixels. Pull either arrow for length.'}
             </p>
             <button className="primary-btn" onClick={() => setPhase('shape')}>
               Pullstreak it out
