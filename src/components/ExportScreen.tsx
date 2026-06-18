@@ -88,25 +88,41 @@ export function ExportScreen() {
     URL.revokeObjectURL(url);
   }
 
-  async function handleShareVideo() {
-    if (!videoBlob) return;
-    const ext = extensionFor(videoBlob.type);
-    const file = new File([videoBlob], `pixel-stretch.${ext}`, { type: videoBlob.type });
+  // A plain <a download> save on iOS/iPadOS Safari lands in the Files app,
+  // not Camera Roll - there's no web API that writes to Photos directly.
+  // The only way to reach the "Save Image"/"Save Video" Camera Roll option
+  // is the native share sheet via the Web Share API with a file attached,
+  // so that's tried first everywhere it's supported (mainly iOS/Android);
+  // desktop browsers without share support just fall back to a download,
+  // which is already the expected destination (Downloads) there.
+  async function saveAsset(blob: Blob, filename: string, assetType: 'photo' | 'video') {
+    const file = new File([blob], filename, { type: blob.type });
     const nav = navigator as Navigator & {
       canShare?: (data: { files: File[] }) => boolean;
       share?: (data: { files?: File[]; text?: string }) => Promise<void>;
     };
-    if (nav.canShare?.({ files: [file] }) && nav.share) {
+    const canUseShare = Boolean(nav.canShare?.({ files: [file] }) && nav.share);
+    if (canUseShare) {
       try {
-        await nav.share({ files: [file], text: SHARE_CAPTION });
-        track('export_shared', { asset_type: 'video', method: 'native_share' });
+        await nav.share!({ files: [file], text: SHARE_CAPTION });
+        track('export_shared', { asset_type: assetType, method: 'native_share' });
         return;
-      } catch {
-        // fall through to download
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          // User deliberately dismissed the share sheet - don't surprise
+          // them with a download they didn't ask for.
+          return;
+        }
+        // Real failure (e.g. share rejected the file) - fall back to download.
       }
     }
-    track('export_downloaded', { asset_type: 'video', method: 'share_fallback_download' });
-    downloadBlob(videoBlob, file.name);
+    track('export_downloaded', { asset_type: assetType, method: canUseShare ? 'share_failed_download' : 'direct_download' });
+    downloadBlob(blob, filename);
+  }
+
+  async function handleShareVideo() {
+    if (!videoBlob) return;
+    await saveAsset(videoBlob, `pixel-stretch.${extensionFor(videoBlob.type)}`, 'video');
   }
 
   return (
@@ -156,24 +172,18 @@ export function ExportScreen() {
               onClick={() =>
                 fetch(stillUrl)
                   .then((r) => r.blob())
-                  .then((b) => {
-                    track('export_downloaded', { asset_type: 'photo', method: 'direct_download' });
-                    downloadBlob(b, 'pixel-stretch.png');
-                  })
+                  .then((b) => saveAsset(b, 'pixel-stretch.png', 'photo'))
               }
             >
-              Download still
+              Save photo
             </button>
           )}
           {videoBlob && (
             <button
               className="secondary-btn"
-              onClick={() => {
-                track('export_downloaded', { asset_type: 'video', method: 'direct_download' });
-                downloadBlob(videoBlob, `pixel-stretch.${extensionFor(videoBlob.type)}`);
-              }}
+              onClick={() => saveAsset(videoBlob, `pixel-stretch.${extensionFor(videoBlob.type)}`, 'video')}
             >
-              Download video
+              Save video
             </button>
           )}
         </div>

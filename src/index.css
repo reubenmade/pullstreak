@@ -353,6 +353,16 @@ button {
   background: #050506;
 }
 
+/* On the warp screen, ribbon nodes can be dragged out past the photo's own
+   edges as a deliberate effect - the canvas still clips drawing to its own
+   raster there, but reserving a margin here means that dead space is still
+   part of this element's clickable box, so a handle that's drifted off the
+   photo (but is still within this margin) stays grabbable instead of
+   becoming permanently stranded. */
+.editor-canvas-wrap--shape {
+  padding: 28px 28px var(--controls-reserve, 0px) 28px;
+}
+
 .editor-canvas {
   width: 100%;
   height: 100%;

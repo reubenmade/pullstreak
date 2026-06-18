@@ -66,6 +66,24 @@ function getHandles(ribbon: RibbonState, side: RibbonSide): Handle[] {
   return handles;
 }
 
+// Dedicated grab handle for moving the whole line, offset perpendicular to
+// it by a fixed reach. Placed on whichever side has more room (top/bottom
+// for a horizontal line, left/right for a vertical one) so it lands in open
+// space rather than over the part of the photo the subject likely occupies.
+const MOVE_HANDLE_GAP = 14;
+const MOVE_HANDLE_REACH = 48;
+
+function moveHandlePosition(ribbon: RibbonState, width: number, height: number): { x: number; y: number } {
+  if (ribbon.axis === 'row') {
+    const y = ribbon.linePos * height;
+    const dir = height - y >= y ? 1 : -1;
+    return { x: width / 2, y: y + dir * (MOVE_HANDLE_GAP + MOVE_HANDLE_REACH) };
+  }
+  const x = ribbon.linePos * width;
+  const dir = width - x >= x ? 1 : -1;
+  return { x: x + dir * (MOVE_HANDLE_GAP + MOVE_HANDLE_REACH), y: height / 2 };
+}
+
 interface Rung {
   side: RibbonSide;
   groupId: string;
@@ -194,6 +212,32 @@ function drawOverlay(
       ctx.textBaseline = 'middle';
       ctx.fillText(label, pt.x, pt.y + 0.5);
     }
+
+    // Dedicated "move the whole line" handle - dragging anywhere on the
+    // line already does this, but a lot of taps near it were landing on the
+    // bound/stretch dots instead, so this gives a deliberate, generously
+    // sized target that's unambiguous.
+    const movePt = moveHandlePosition(ribbon, width, height);
+    const lineAnchor = ribbon.axis === 'row' ? { x: width / 2, y: lineMid.y } : { x: lineMid.x, y: height / 2 };
+    const isMovingLine = draggingId === 'line';
+    ctx.beginPath();
+    ctx.moveTo(lineAnchor.x, lineAnchor.y);
+    ctx.lineTo(movePt.x, movePt.y);
+    ctx.strokeStyle = 'rgba(245,245,242,0.5)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(movePt.x, movePt.y, isMovingLine ? 19 : 16, 0, Math.PI * 2);
+    ctx.fillStyle = isMovingLine ? '#ffd23b' : 'rgba(245,245,242,0.94)';
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+    ctx.stroke();
+    ctx.fillStyle = '#0b0b0d';
+    ctx.font = 'bold 18px Archivo, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(ribbon.axis === 'row' ? '↕' : '↔', movePt.x, movePt.y + 0.5);
   } else {
     if (secondaryRibbon) {
       drawCurve(ctx, secondaryRibbon.laneA, 'rgba(199,251,58,0.32)', 2);
@@ -312,7 +356,10 @@ export function EditorCanvas({ phase }: Props) {
     return Math.max(10, 16 / scale);
   }
 
-  function lineHandleHitTest(x: number, y: number): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | null {
+  function lineHandleHitTest(
+    x: number,
+    y: number,
+  ): 'bound-start' | 'bound-end' | 'stretch-primary' | 'stretch-mirror' | 'move-line' | null {
     const radius = linePointRadius();
     const stretchPt = stretchHandlePosition(ribbon);
     if (Math.hypot(stretchPt.x - x, stretchPt.y - y) <= radius) return 'stretch-primary';
@@ -327,6 +374,11 @@ export function EditorCanvas({ phase }: Props) {
     const endPt = evalEdgeAtS(ribbon.laneD, 0);
     if (Math.hypot(startPt.x - x, startPt.y - y) <= radius) return 'bound-start';
     if (Math.hypot(endPt.x - x, endPt.y - y) <= radius) return 'bound-end';
+    // The dedicated move handle gets the same generous touch target used
+    // elsewhere - it's an explicit, isolated affordance, not competing for
+    // space with anything else nearby.
+    const movePt = moveHandlePosition(ribbon, canvasWidth, canvasHeight);
+    if (Math.hypot(movePt.x - x, movePt.y - y) <= hitRadius()) return 'move-line';
     return null;
   }
 
@@ -382,10 +434,12 @@ export function EditorCanvas({ phase }: Props) {
       } else if (handle === 'stretch-mirror') {
         draggingRef.current = 'stretch-mirror';
         setMirrorStretchLength(x, y);
-      } else if (handle) {
+      } else if (handle === 'bound-start' || handle === 'bound-end') {
         draggingRef.current = handle;
         moveBoundHandle(handle, x, y);
       } else {
+        // handle is null (clicked elsewhere on the line) or 'move-line'
+        // (the dedicated handle) - both mean "drag the whole line".
         draggingRef.current = 'line';
         const pos = ribbon.axis === 'row' ? y / canvasHeight : x / canvasWidth;
         setLinePos(Math.min(1, Math.max(0, pos)));
@@ -493,7 +547,7 @@ export function EditorCanvas({ phase }: Props) {
   }
 
   return (
-    <div className="editor-canvas-wrap">
+    <div className={`editor-canvas-wrap${phase === 'shape' ? ' editor-canvas-wrap--shape' : ''}`}>
       <canvas
         ref={canvasRef}
         width={canvasWidth}
