@@ -64,7 +64,15 @@ export function ExportScreen() {
 
     const log = getCompressedLog();
     track('export_render_started', { asset_type: 'video' });
-    recordReplayVideo(image, log, canvasWidth, canvasHeight, renderOptions, (p) => setProgress(p.fraction))
+    recordReplayVideo(
+      image,
+      log,
+      canvasWidth,
+      canvasHeight,
+      renderOptions,
+      (p) => setProgress(p.fraction),
+      isMobileDevice(),
+    )
       .then((blob) => {
         setVideoBlob(blob);
         setVideoUrl(URL.createObjectURL(blob));

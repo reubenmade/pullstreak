@@ -2,13 +2,10 @@ import { renderFrame } from './ribbon';
 import { makeStateSampler } from './editLog';
 import type { EditLogEntry, RenderOptions, RibbonState } from './types';
 
-export function pickSupportedMimeType(): string {
-  const candidates = [
-    'video/mp4',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ];
+export function pickSupportedMimeType(preferMp4: boolean = false): string {
+  const candidates = preferMp4
+    ? ['video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']
+    : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
   for (const c of candidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c)) return c;
   }
@@ -50,9 +47,10 @@ export async function recordReplayVideo(
   height: number,
   options?: RenderOptions,
   onProgress?: (p: ReplayProgress) => void,
+  preferMp4: boolean = false,
 ): Promise<Blob> {
   if (compressedLog.length === 0) throw new Error('Nothing to replay');
-  const mimeType = pickSupportedMimeType();
+  const mimeType = pickSupportedMimeType(preferMp4);
   if (!mimeType) throw new Error('Video recording is not supported in this browser.');
 
   const canvas = document.createElement('canvas');
