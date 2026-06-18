@@ -481,8 +481,21 @@ button {
   min-height: 54px;
   border-radius: 14px;
   padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   font-size: 13px;
   letter-spacing: 0.02em;
+}
+
+.axis-toggle-icon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.axis-toggle-label-text {
+  line-height: 1;
 }
 
 .axis-toggle button.active,
@@ -971,6 +984,18 @@ button {
     bottom: auto;
     width: 250px;
     transform: translateY(-50%);
+  }
+
+  .axis-toggle button {
+    padding-inline: 0;
+  }
+
+  .axis-toggle-label-text {
+    display: none;
+  }
+
+  .axis-toggle-icon {
+    font-size: 18px;
   }
 
   .export-screen {

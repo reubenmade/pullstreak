@@ -164,20 +164,26 @@ export function EditorScreen() {
               <button
                 className={ribbon.axis === 'row' ? 'active' : ''}
                 onClick={() => setAxis('row')}
+                aria-label="Horizontal"
               >
-                ↔ Horizontal
+                <span className="axis-toggle-icon" aria-hidden="true">↔</span>
+                <span className="axis-toggle-label-text">Horizontal</span>
               </button>
               <button
                 className={ribbon.axis === 'column' ? 'active' : ''}
                 onClick={() => setAxis('column')}
+                aria-label="Vertical"
               >
-                ↕ Vertical
+                <span className="axis-toggle-icon" aria-hidden="true">↕</span>
+                <span className="axis-toggle-label-text">Vertical</span>
               </button>
               <button
                 className={ribbon.axis === 'custom' ? 'active' : ''}
                 onClick={() => setAxis('custom')}
+                aria-label="Custom"
               >
-                ⤢ Custom
+                <span className="axis-toggle-icon" aria-hidden="true">⤢</span>
+                <span className="axis-toggle-label-text">Custom</span>
               </button>
             </div>
             <p className="editor-hint">
@@ -186,7 +192,7 @@ export function EditorScreen() {
                 : 'Drag the yellow dots to set the sampled pixels. Pull either arrow for length.'}
             </p>
             <button className="primary-btn" onClick={() => setPhase('shape')}>
-              Pullstreak it out
+              Stretch it out
             </button>
           </>
         ) : (
