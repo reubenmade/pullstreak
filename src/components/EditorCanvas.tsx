@@ -66,10 +66,17 @@ function getHandles(ribbon: RibbonState, side: RibbonSide): Handle[] {
   return handles;
 }
 
+interface RungPoint {
+  lane: LaneKey;
+  id: string;
+  x: number;
+  y: number;
+}
+
 interface Rung {
   side: RibbonSide;
   groupId: string;
-  pts: { x: number; y: number }[];
+  pts: RungPoint[];
 }
 
 const RUNG_LANE_ORDER: LaneKey[] = ['laneA', 'laneB', 'laneC', 'laneD'];
@@ -79,11 +86,11 @@ function getGroupRungs(ribbon: RibbonState, side: RibbonSide): Rung[] {
   for (const n of ribbon.laneA) if (n.groupId) groupIds.add(n.groupId);
   const rungs: Rung[] = [];
   for (const groupId of groupIds) {
-    const pts: { x: number; y: number }[] = [];
+    const pts: RungPoint[] = [];
     for (const key of RUNG_LANE_ORDER) {
       const node = ribbon[key].find((n) => n.groupId === groupId);
       if (!node) break;
-      pts.push({ x: node.x, y: node.y });
+      pts.push({ lane: key, id: node.id, x: node.x, y: node.y });
     }
     if (pts.length === RUNG_LANE_ORDER.length) rungs.push({ side, groupId, pts });
   }
@@ -426,27 +433,63 @@ export function EditorCanvas({ phase }: Props) {
     return best;
   }
 
-  function findRungHit(x: number, y: number): { side: RibbonSide; groupId: string } | null {
+  // findNearestHandle and the rung move-handle both use the same
+  // touch-target-inflated hitRadius(), and the move handle sits only
+  // ~50 canvas px past the rung's own endpoint dot - well inside that dot's
+  // radius on a typically-scaled-down mobile display. Checking dot hits
+  // first (as two separate sequential checks) meant the dot always won
+  // before the rung handle was ever considered, making it ungrabbable.
+  // Comparing every candidate's actual distance and taking the closest one
+  // fixes that regardless of how the radius happens to scale.
+  type ShapeHit = { kind: 'dot'; side: RibbonSide; lane: LaneKey; id: string } | { kind: 'rung'; side: RibbonSide; groupId: string };
+
+  function findShapeHit(x: number, y: number): ShapeHit | null {
     const radius = hitRadius();
+    const candidates: { hit: ShapeHit; dist: number }[] = [];
+
+    const handles = [
+      ...(secondaryRibbon ? getHandles(secondaryRibbon, 'secondary') : []),
+      ...getHandles(ribbon, 'primary'),
+    ];
+    for (const h of handles) {
+      if (!h.draggable) continue;
+      candidates.push({ dist: Math.hypot(h.x - x, h.y - y), hit: { kind: 'dot', side: h.side, lane: h.lane, id: h.id } });
+    }
+
     const rungs = [
       ...(secondaryRibbon ? getGroupRungs(secondaryRibbon, 'secondary') : []),
       ...getGroupRungs(ribbon, 'primary'),
     ];
-    // Check the dedicated move handles first - they're an explicit,
-    // isolated target and shouldn't lose out to a thin rung segment that
-    // happens to pass nearby.
     for (const rung of rungs) {
       const { point: movePt } = rungMoveHandlePosition(rung, canvasWidth, canvasHeight);
-      if (Math.hypot(movePt.x - x, movePt.y - y) <= radius) return { side: rung.side, groupId: rung.groupId };
+      candidates.push({ dist: Math.hypot(movePt.x - x, movePt.y - y), hit: { kind: 'rung', side: rung.side, groupId: rung.groupId } });
     }
+    // The dedicated handle above is the only way to move a whole set now -
+    // tapping anywhere else along its connecting line instead snaps to
+    // whichever of its 4 dots is actually nearest, rather than grabbing the
+    // whole set.
     for (const rung of rungs) {
-      for (let i = 0; i < rung.pts.length - 1; i++) {
-        const a = rung.pts[i];
-        const b = rung.pts[i + 1];
-        if (distToSegment(x, y, a.x, a.y, b.x, b.y) <= radius) return { side: rung.side, groupId: rung.groupId };
+      const nearLine = rung.pts.some(
+        (p, i) => i < rung.pts.length - 1 && distToSegment(x, y, p.x, p.y, rung.pts[i + 1].x, rung.pts[i + 1].y) <= radius,
+      );
+      if (!nearLine) continue;
+      let nearest = rung.pts[0];
+      let nearestDist = Math.hypot(nearest.x - x, nearest.y - y);
+      for (const p of rung.pts) {
+        const d = Math.hypot(p.x - x, p.y - y);
+        if (d < nearestDist) {
+          nearest = p;
+          nearestDist = d;
+        }
       }
+      candidates.push({ dist: nearestDist, hit: { kind: 'dot', side: rung.side, lane: nearest.lane, id: nearest.id } });
     }
-    return null;
+
+    let best: { hit: ShapeHit; dist: number } | null = null;
+    for (const c of candidates) {
+      if (c.dist <= radius && (!best || c.dist < best.dist)) best = c;
+    }
+    return best ? best.hit : null;
   }
 
   function moveBoundHandle(handle: 'bound-start' | 'bound-end', x: number, y: number) {
@@ -489,20 +532,17 @@ export function EditorCanvas({ phase }: Props) {
         }
       }
     } else {
-      const hit = findNearestHandle(x, y);
-      if (hit) {
+      const hit = findShapeHit(x, y);
+      if (hit?.kind === 'dot') {
         draggingRef.current = `${hit.side}:${hit.id}`;
         draggingLaneRef.current = hit.lane;
         updateNodePosition(hit.side, hit.lane, hit.id, x, y);
+      } else if (hit?.kind === 'rung') {
+        draggingRef.current = `rung:${hit.side}:${hit.groupId}`;
+        draggingGroupRef.current = { side: hit.side, groupId: hit.groupId };
+        lastPointRef.current = { x, y };
       } else {
-        const rungHit = findRungHit(x, y);
-        if (rungHit) {
-          draggingRef.current = `rung:${rungHit.side}:${rungHit.groupId}`;
-          draggingGroupRef.current = rungHit;
-          lastPointRef.current = { x, y };
-        } else {
-          addCrossSectionAt(x, y);
-        }
+        addCrossSectionAt(x, y);
       }
     }
   }
