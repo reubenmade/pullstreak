@@ -1,5 +1,7 @@
 # Pullstreak
 
+Create images with the viral pixel stretch trend locally in the browser. 
+
 Mobile-first pixel-stretch photo/video editor. Image processing is entirely client-side — see `docs/deployment-infrastructure-plan.md` for the full architecture.
 
 Live: https://pullstreak.pages.dev
